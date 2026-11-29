@@ -2,7 +2,8 @@
 # Deploys the AgroPilot stack to this EC2 instance. CI runs it (the deploy job) as root, from the copy of this
 # file in the commit being deployed, so a re-run of an old green deploy runs that commit's script and code.
 #
-#   deploy.sh <40-character commit sha>     needs PG_OWNER_PASSWORD and PG_APP_PASSWORD in the environment
+#   deploy.sh <40-character commit sha>     needs in the environment: PG_OWNER_PASSWORD and PG_APP_PASSWORD
+#                                          (secrets), AWS_S3_BUCKET, AWS_REGION and AWS_S3_BUCKET_OWNER (repository variables)
 #
 # Every step prints "installing X" or "X already present", and a re-run is safe. There is no automatic rollback:
 # re-run an older green deploy to go back. A failed build never touches `current`.
@@ -30,10 +31,6 @@ PG_DATA_DIR=/var/lib/postgresql/data   # PostgreSQL 16 keeps its data here (18 a
 PG_PORT=5432
 PG_DB=registry
 
-# Not secret: the photo bucket and its owner account (see services/registry-service/.env.example).
-PHOTO_BUCKET=maor-agropilot-photos
-PHOTO_REGION=us-east-1
-PHOTO_BUCKET_OWNER=228281126655
 OPEN_METEO_URL=https://api.open-meteo.com/v1/forecast
 
 export UV_PYTHON_INSTALL_DIR=$PYTHON_DIR
@@ -68,6 +65,17 @@ check_secret() {
   local value=${!1:-}
   [[ -n $value ]] || die "$1 is not set (GitHub environment secret, see README)"
   [[ $value =~ ^[A-Za-z0-9._~-]+$ ]] || die "$1 has characters outside A-Z a-z 0-9 . _ ~ -"
+}
+
+# The photo bucket settings are repository variables (not secrets), passed in by the CI bootstrap.
+# All missing names are reported together. The registry ignores a bad owner id, so it is checked here.
+check_settings() {
+  local name missing=()
+  for name in AWS_S3_BUCKET AWS_REGION AWS_S3_BUCKET_OWNER; do
+    [[ -n ${!name:-} ]] || missing+=("$name")
+  done
+  (( ${#missing[@]} == 0 )) || die "repository variables not set: ${missing[*]} (see README, Repository variables)"
+  [[ $AWS_S3_BUCKET_OWNER =~ ^[0-9]{12}$ ]] || die "AWS_S3_BUCKET_OWNER must be the 12-digit AWS account id"
 }
 
 check_disk() {
@@ -301,9 +309,9 @@ write_env() {  # $1 = file name in $SHARED. Read from stdin and written from scr
 write_env_files() {
   write_env registry-service.env <<EOF
 DATABASE_URL=postgresql+psycopg://registry_app:${PG_APP_PASSWORD}@127.0.0.1:${PG_PORT}/${PG_DB}
-AWS_S3_BUCKET=$PHOTO_BUCKET
-AWS_REGION=$PHOTO_REGION
-AWS_S3_BUCKET_OWNER=$PHOTO_BUCKET_OWNER
+AWS_S3_BUCKET=$AWS_S3_BUCKET
+AWS_REGION=$AWS_REGION
+AWS_S3_BUCKET_OWNER=$AWS_S3_BUCKET_OWNER
 EOF
   write_env weather-service.env <<EOF
 OPEN_METEO_BASE_URL=$OPEN_METEO_URL
@@ -411,6 +419,7 @@ main() {
   [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "usage: deploy.sh <40-character commit sha>"
   check_secret PG_OWNER_PASSWORD
   check_secret PG_APP_PASSWORD
+  check_settings
   exec 9>"$LOCK"
   flock -n 9 || die "another deploy is running ($LOCK)"
   release=$RELEASES/$sha

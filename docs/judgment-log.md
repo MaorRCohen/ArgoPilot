@@ -1305,10 +1305,17 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **Research:** `systemd-analyze verify` on the four units. The binary paths do not exist on this machine, so only the syntax was checked. The deploy prints the exposure score of each unit; the first deploy's numbers are the record.
 
 ### 208. The bucket name and account id are constants in the script; the SSH host key is not pinned
-- **I decided:** the bucket name, region and the 12-digit account id are constants in `deploy/deploy.sh`, because the spec sets them and the script writes them. They are identifiers, not keys: the instance role gives the access, and no key is written. If the repository is public, they are visible; move them to repository variables if you prefer.
+- **Superseded by entry 210** (the three values are repository variables now).
+- **I decided (then):** the bucket name, region and the 12-digit account id are constants in `deploy/deploy.sh`, because the spec sets them and the script writes them. They are identifiers, not keys: the instance role gives the access, and no key is written. If the repository is public, they are visible; move them to repository variables if you prefer.
 - **Not decided:** the `fingerprint` input of `appleboy/ssh-action` (it pins the host key) stays unset, as in the old workflow. It needs the instance's host key fingerprint as a secret, which the spec does not list. Backlog.
 
 ### 209. The clean-machine proof is not run yet
 - **AI suggested:** run the whole deploy on a new EC2 instance with nothing installed.
 - **I decided:** not run in this change. It needs the instance and the production secrets; this change was checked on the local machine only.
 - **Why:** the spec asks for it before the deploy counts as done. The first deploy on a new instance is the test of the first-run log, the Docker install and the health checks.
+
+### 210. The bucket name, region and owner account are repository variables, not constants in the script
+- **AI suggested:** keep them as constants in `deploy/deploy.sh` (entry 208).
+- **I decided:** `AWS_S3_BUCKET`, `AWS_REGION` and `AWS_S3_BUCKET_OWNER` are GitHub repository variables (`vars.*`). The deploy job passes them to the instance with the same `envs` list as the secrets. `deploy.sh` stops at once, naming every variable that is missing, and it checks that the owner is 12 digits.
+- **Why:** configuration belongs outside the code. The repository is public, so constants in the script are visible to anyone. These values are not secrets: they identify the bucket, and the instance role gives the access. As variables, a new bucket needs no commit.
+- **Research:** `services/registry-service/config.py` treats an owner id that is not 12 digits as missing, so a typo would show only at upload time; the early check catches it on the deploy instead.

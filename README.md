@@ -30,6 +30,7 @@ EC2 (Elastic IP)
 
 - **Layout.** Code is in `/opt/agropilot/releases/<commit>`, and `/opt/agropilot/current` points at the live one. Settings are in `/opt/agropilot/shared/<service>.env`, written from scratch on every run. The services run as user `agropilot` under systemd (`agropilot-*.service`).
 - **Secrets.** Repository secrets: `EC2_HOST`, `EC2_SSH_KEY`. Environment `production`: `PG_OWNER_PASSWORD` and `PG_APP_PASSWORD`, using only letters, digits and `. _ ~ -`.
+- **Repository variables.** `AWS_S3_BUCKET` (the photo bucket name), `AWS_REGION` (its region, for example `us-east-1`) and `AWS_S3_BUCKET_OWNER` (the bucket owner's 12-digit account id). They are not secrets: the instance role gives the access. The deploy stops at once and names any that is missing.
 - **Security group.** Open: 22 (SSH) and 3000 (frontend). Closed: 8000, 8001, 8002 and 5432.
 - **Roll back.** Re-run the deploy job of an older green run. That commit's script and code go back to the instance, and `main` stays where it is. There is no automatic rollback.
 - **Logs.** Every step prints `installing X` or `X already present`. The first run installs Docker, uv, Node and PostgreSQL, and prints `first deploy, nothing to back up`. A later run changes only what differs.
