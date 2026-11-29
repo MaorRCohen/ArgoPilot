@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 import cvss
 from cvss import CVSS2, CVSS3, CVSS4
@@ -29,16 +30,8 @@ UV_SCHEMA = "preview"
 NPM_REPORT_VERSION = 2
 CRITICAL_CVSS = 9.0
 CVSS_CLASSES = {"CVSS_V2": CVSS2, "CVSS_V3": CVSS3, "CVSS_V4": CVSS4}
-# Every advisory id goes into a URL or a file path, so only these shapes are accepted.
-ADVISORY_ID = re.compile(
-    r"GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}"
-    r"|CVE-[0-9]{4}-[0-9]{4,}"
-    r"|PYSEC-[0-9]{4}-[0-9]+"
-    r"|OSV-[0-9]{4}-[0-9]+"
-    r"|GO-[0-9]{4}-[0-9]+"
-    r"|RUSTSEC-[0-9]{4}-[0-9]{4,}"
-    r"|SNYK-[A-Z0-9-]{1,100}"
-)
+# Advisory ids go into URLs and file names. Only these characters pass, so "/" and "\" never do.
+SAFE_ID = re.compile(r"[A-Za-z0-9._:-]{3,100}")
 
 
 class GateError(Exception):
@@ -73,8 +66,8 @@ class Result:
 
 
 def checked_id(adv_id):
-    """Reject any advisory id that is not a known shape, before it reaches a URL or a path."""
-    if not isinstance(adv_id, str) or not ADVISORY_ID.fullmatch(adv_id):
+    """Reject an advisory id with unsafe characters before it reaches a URL or a path."""
+    if not isinstance(adv_id, str) or not SAFE_ID.fullmatch(adv_id) or ".." in adv_id or adv_id.startswith("."):
         raise GateError(f"invalid advisory id: {adv_id!r}")
     return adv_id
 
@@ -152,7 +145,7 @@ def _online(url_template, headers):
             if attempt:
                 time.sleep(2 ** (attempt - 1))
             try:
-                return _request_json(url_template.format(checked_id(adv_id)), headers)
+                return _request_json(url_template.format(quote(checked_id(adv_id), safe="")), headers)
             except (OSError, ValueError):  # retry
                 continue
         raise Unreachable(adv_id)

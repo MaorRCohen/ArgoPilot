@@ -4,11 +4,14 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 TOOL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOL))
+import audit_gate  # noqa: E402
 GATE = TOOL / "audit_gate.py"
 FIXTURES = TOOL / "fixtures"
 NPM_CRITICAL = FIXTURES / "npm-critical" / "report.json"
@@ -41,6 +44,7 @@ def table_row(stdout, adv_id):
         ("uv-no-severity", 0),
         ("uv-cvss-critical", 1),
         ("uv-alias-github", 1),
+        ("uv-alias-bit", 1),
     ],
 )
 def test_uv_fixture_exit_code(name, expected_exit):
@@ -83,7 +87,7 @@ def write_uv_report(folder, adv_id):
     return report
 
 
-@pytest.mark.parametrize("adv_id", ["../../etc/passwd", "GHSA-aaaa/bbbb-cccc"])
+@pytest.mark.parametrize("adv_id", ["../../etc/passwd", "GHSA-aaaa/bbbb-cccc", "GHSA-aaaa\\bbbb-cccc"])
 def test_advisory_id_outside_the_allow_list_is_rejected(tmp_path, adv_id):
     report = write_uv_report(tmp_path, adv_id)
     result = run_gate("uv", str(report), "--uv-exit-code", "1", "--osv-dir", str(tmp_path))
@@ -101,6 +105,25 @@ def test_record_that_resolves_outside_osv_dir_is_rejected(tmp_path):
     result = run_gate("uv", str(report), "--uv-exit-code", "1", "--osv-dir", str(osv_dir))
     assert result.returncode == 1
     assert "leaves --osv-dir" in result.stdout
+
+
+def test_bit_alias_is_looked_up_and_decides_the_severity():
+    line = table_row(run_gate(*uv_args("uv-alias-bit")).stdout, "PYSEC-2099-0003")
+    assert "CRITICAL" in line
+    assert line.endswith("alias/label")
+
+
+def test_advisory_url_is_percent_encoded(monkeypatch):
+    requested = []
+
+    def fake_urlopen(request, timeout):
+        requested.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 404, "not found", None, None)
+
+    monkeypatch.setattr(audit_gate.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(audit_gate.time, "sleep", lambda seconds: None)
+    assert audit_gate._online(audit_gate.OSV_URL, {})("RHSA-2024:1234") is None
+    assert requested == ["https://api.osv.dev/v1/vulns/RHSA-2024%3A1234"]
 
 
 @pytest.mark.parametrize("report, expected_exit", [(NPM_CRITICAL, 1), (NPM_HIGH, 0)])
