@@ -55,6 +55,9 @@ class Settings(BaseSettings):
     database_owner_url: SecretStr | None = None
     # Only the Postgres test run uses it. Its name must end with _test (tests/pg_guard.py checks that).
     test_database_url: SecretStr | None = None
+    # Only the Postgres test run uses it: the app's own role (registry_app) on the test database, so the app
+    # runs with least privilege in the tests. The database name is replaced for every test clone.
+    test_app_database_url: SecretStr | None = None
     # Plot photos (S3). Optional: the service starts without them, and the photo endpoints answer 503 until set.
     aws_s3_bucket: str | None = None
     # The bucket's AWS account id. S3 refuses the bucket if another account owns it (ExpectedBucketOwner).
@@ -67,7 +70,7 @@ class Settings(BaseSettings):
     def _check_database_url(cls, value: SecretStr) -> SecretStr:
         return _check_url(value)
 
-    @field_validator("database_owner_url", "test_database_url")
+    @field_validator("database_owner_url", "test_database_url", "test_app_database_url")
     @classmethod
     def _check_optional_url(cls, value: SecretStr | None) -> SecretStr | None:
         if value is None or not value.get_secret_value():  # empty counts as not set

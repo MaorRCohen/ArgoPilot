@@ -106,3 +106,12 @@ def test_env_example_lists_every_setting_and_loads():
     example = config.load_settings(env_file=SERVICE_DIR / ".env.example")
     # The example shows the same values the code uses when a variable is not set.
     assert example == config.Settings(_env_file=None, open_meteo_base_url=example.open_meteo_base_url)
+
+
+def test_get_settings_reads_the_environment_once_and_keeps_the_result(monkeypatch):
+    monkeypatch.setattr(config, "_settings", None)
+    monkeypatch.setenv("OPEN_METEO_BASE_URL", URL)
+    first = config.get_settings()
+    assert str(first.open_meteo_base_url) == URL
+    monkeypatch.setenv("OPEN_METEO_BASE_URL", "https://other.test/v1/forecast")
+    assert config.get_settings() is first  # read on first use, then kept

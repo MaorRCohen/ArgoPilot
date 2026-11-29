@@ -192,3 +192,23 @@ def test_dry_soil_is_capped_through_the_api(api):
 def test_the_cap_is_a_setting(api):
     body = api(max_run_minutes_per_day=600).plan(days=1, soil_moisture=0).json()
     assert body["days"][0]["run_minutes"] <= 600
+
+
+def test_an_unknown_path_is_a_404_problem(api):
+    body = problem(api().client.get("/v1/nothing"), 404, "NOT_FOUND")
+    assert body["detail"] == "Not Found"
+
+
+def test_a_wrong_method_is_a_405_problem(api):
+    body = problem(api().client.post("/v1/plots/p1/plan"), 405, "VALIDATION")
+    assert body["detail"] == "Method Not Allowed"
+
+
+def test_an_unexpected_error_is_a_500_that_hides_the_cause(api, caplog):
+    a = api(raise_server_exceptions=False)
+    a.fake.plot = RuntimeError("internal detail that must not leak")
+    response = a.plan()
+    body = problem(response, 500, "INTERNAL_ERROR")
+    assert body["detail"] == "Internal server error"
+    assert "internal detail" not in response.text
+    assert "Unhandled error on GET /v1/plots/p1/plan" in caplog.text

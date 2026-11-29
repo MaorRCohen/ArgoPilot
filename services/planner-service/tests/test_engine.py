@@ -346,3 +346,38 @@ def test_below_the_cap_nothing_changes():
     p = plan(forecast=days(2))
     assert p.days[0].irrigation_mm == 21.0 and p.days[0].reason == IRRIGATE
     assert p.warnings == []
+
+
+# ---- a capped day waters the largest amount whose run time still fits the cap (engine.largest_mm_within_cap)
+
+
+def run_minutes(mm: float, plot=NORTH, flow=1.0, uf=1.1) -> int:
+    # The run time written out again, so the test checks the answer instead of calling the engine's search.
+    system_flow = engine._r2(plot.area_m2 / (plot.row_spacing_m * plot.emitter_spacing_m) * flow)
+    return math.ceil(round(round(mm * plot.area_m2 * uf) / system_flow * 60, 9))
+
+
+@pytest.mark.parametrize(("plot", "flow", "uf", "cap"), [
+    (NORTH, 1.0, 1.15, 325),  # the first guess is too long, so the search steps down
+    (NORTH, 1.0, 1.15, 36),   # the first guess is too short, so the search steps up
+    (engine.PlotInput(area_m2=1000, row_spacing_m=2.0, emitter_spacing_m=0.6,
+                      planting_date=dt.date(2026, 8, 30)), 0.6, 1.1, 1),  # the first guess is 0 mm
+])
+def test_a_capped_day_waters_the_largest_amount_that_fits(plot, flow, uf, cap):
+    day = plan(plot=plot, flow=flow, uf=uf, cap=cap, moisture=0).days[0]
+    assert run_minutes(day.irrigation_mm, plot, flow, uf) <= cap
+    assert run_minutes(day.irrigation_mm + 0.01, plot, flow, uf) > cap
+
+
+@pytest.mark.parametrize(("name", "kwargs"), [
+    ("area_m2", {"plot": dataclasses.replace(NORTH, area_m2=0)}),
+    ("row_spacing_m", {"plot": dataclasses.replace(NORTH, row_spacing_m=0)}),
+    ("emitter_spacing_m", {"plot": dataclasses.replace(NORTH, emitter_spacing_m=0)}),
+    ("flow_lph", {"flow": 0}),
+    ("available_water_mm_per_m", {"soil": 0}),
+    ("uniformity_factor", {"uf": 0}),
+    ("max_run_minutes", {"cap": 0}),
+])
+def test_an_input_that_must_be_positive_is_refused(name, kwargs):
+    with pytest.raises(ValueError, match=f"{name} must be greater than 0"):
+        plan(**kwargs)

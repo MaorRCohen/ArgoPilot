@@ -18,6 +18,7 @@ class Harness:
         config = make_settings(**settings)
         self.service = ForecastService(config, OpenMeteoClient(config, self._http))
         self._runner = asyncio.Runner()
+        self._closed = False
 
     def run(self, coroutine):
         return self._runner.run(coroutine)
@@ -26,5 +27,8 @@ class Harness:
         return self.run(self.service.get(lat, lon, days))
 
     def close(self) -> None:
+        if self._closed:  # a test may shut down early; the fixture closes again
+            return
+        self._closed = True
         self._runner.run(self._http.aclose())
         self._runner.close()

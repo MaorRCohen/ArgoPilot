@@ -28,3 +28,4 @@ Feature ideas outside the task spec. Per the instructor's rule, every such idea 
 - **Delete the S3 object when its plot is deleted.** Deleting a plot removes its photo row (cascade) but leaves the image in the bucket.
 - **Re-encode uploaded images** to strip anything malicious. The magic-byte check proves the file type, not that the file is clean.
 - **Migration tracking (Alembic or a `schema_migrations` table).** `migrations/*.sql` are idempotent and run by hand or by the setup and seed commands; nothing records which ones ran.
+- **Mutation testing (mutmut).** 100% coverage means every line ran, not that it is right. mutmut changes the code (for example `<` to `<=`) and checks that a test fails for each change.

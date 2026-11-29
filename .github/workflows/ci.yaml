@@ -1,0 +1,121 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the older run of the same pull request. Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.service }}, ${{ matrix.database }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: registry-service
+            database: sqlite
+          - service: registry-service
+            database: postgres
+          - service: weather-service
+            database: none
+          - service: planner-service
+            database: none
+
+    # Started for every entry, used by the postgres entry only. CI-only throwaway credentials.
+    services:
+      postgres:
+        image: postgres:16.4
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql+psycopg://registry_owner:owner@127.0.0.1:5432/registry_test' || '' }}
+      TEST_APP_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql+psycopg://registry_app:app@127.0.0.1:5432/registry_test' || '' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/${{ matrix.service }}/uv.lock
+
+      - name: Install dependencies
+        working-directory: services/${{ matrix.service }}
+        run: uv sync --locked --no-build
+
+      - name: Create PostgreSQL roles and the test database
+        if: matrix.database == 'postgres'
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE registry_owner LOGIN CREATEDB PASSWORD 'owner';
+          CREATE ROLE registry_app LOGIN PASSWORD 'app';
+          CREATE DATABASE registry_test OWNER registry_owner;
+          SQL
+
+      - name: Run tests in parallel with coverage
+        working-directory: services/${{ matrix.service }}
+        run: uv run --locked --no-build pytest -n auto --cov --cov-report=term --cov-report=html
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.service }}-${{ matrix.database }}
+          path: services/${{ matrix.service }}/htmlcov/
+
+  audit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/registry-service
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+
+      - name: Audit dependencies
+        run: uv audit --locked --preview-features audit-command
+
+  # The single required check. A skipped job counts as success for GitHub, so this job runs always() and
+  # reads every result itself: it passes only if each job it needs succeeded.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [test, audit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TEST_RESULT: ${{ needs.test.result }}
+      AUDIT_RESULT: ${{ needs.audit.result }}
+    steps:
+      - name: Every needed job must succeed
+        run: |
+          if [ "$TEST_RESULT" = "success" ] && [ "$AUDIT_RESULT" = "success" ]; then
+            echo "all jobs passed"
+          else
+            echo "test: $TEST_RESULT, audit: $AUDIT_RESULT"
+            exit 1
+          fi

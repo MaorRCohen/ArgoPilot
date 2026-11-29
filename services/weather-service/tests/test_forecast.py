@@ -439,3 +439,50 @@ def test_a_503_is_logged_as_an_error(harness, caplog):
             h.get()
     errors = [r for r in caplog.records if r.name == "forecast" and r.levelno == logging.ERROR]
     assert len(errors) == 1 and "cell=(312, 347)" in errors[0].getMessage()
+
+
+# ---- an answer that does not reach the days asked for is a provider failure, not a served forecast
+
+
+def test_a_fresh_answer_that_starts_before_today_is_503_not_served(harness):
+    h = harness()
+    h.fake.default = open_meteo_body(first_day=date(2026, 11, 15), days=8)  # starts two days ago
+    with pytest.raises(Unavailable) as failed:
+        h.get(31.25, 34.75, days=7)  # days 2..8 are needed, the answer has 0..7
+    assert failed.value.retry_after_s == 30  # no cooldown yet, so the whole failure cooldown
+
+
+# ---- shutdown: a provider call still in flight is cancelled and nothing is cached for it
+
+
+async def start_in_background(service):
+    return asyncio.create_task(service.get(31.25, 34.75, 3))
+
+
+def test_a_provider_call_cut_off_by_shutdown_is_cancelled_and_not_cached(harness):
+    h = harness()
+    h.fake.gate = asyncio.Event()  # the provider never answers before shutdown
+    request = h.run(start_in_background(h.service))
+    h.close()
+    assert request.cancelled()
+    assert h.service._fetching == {}
+    assert h.service._cache == {}
+
+
+# ---- single-flight bookkeeping: a finished fetch removes its own in-flight entry, and nobody else's
+
+
+def test_a_finished_fetch_removes_its_own_in_flight_entry(harness):
+    service = harness().service
+    fetch = object()  # only identity matters here, so no event loop is needed
+    service._fetching[(31, 34)] = fetch
+    service._forget_if_current((31, 34), fetch)
+    assert service._fetching == {}
+
+
+def test_a_finished_fetch_keeps_an_entry_that_belongs_to_a_newer_fetch(harness):
+    service = harness().service
+    newer = object()
+    service._fetching[(31, 34)] = newer
+    service._forget_if_current((31, 34), object())
+    assert service._fetching == {(31, 34): newer}

@@ -68,7 +68,11 @@ def test_the_days_parameter_sets_the_number_of_days(api):
 
 @pytest.mark.parametrize(("lat", "lon", "days"), [(90, 180, 1), (-90, -180, 7), (0, 0, 3)])
 def test_the_limits_are_valid(api, lat, lon, days):
-    assert api().forecast(lat=lat, lon=lon, days=days).status_code == 200
+    response = api().forecast(lat=lat, lon=lon, days=days)
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["lat"], body["lon"]) == (lat, lon)
+    assert len(body["days"]) == days
 
 
 # ---- FR-2.4: a bad lat, lon or days is a 422 and never reaches the provider

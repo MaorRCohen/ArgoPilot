@@ -98,3 +98,11 @@ def test_pytest_refuses_before_touching_any_database():
     assert result.returncode == 2
     assert "_test" in output
     assert SECRET not in output
+
+
+def test_the_rule_names_the_variable_it_is_checking():
+    # The message must point at the variable that is wrong (here TEST_APP_DATABASE_URL), not always TEST_DATABASE_URL.
+    app_test_url = f"postgresql+psycopg://registry_app:{SECRET}@127.0.0.1:5432/registry"
+    with pytest.raises(UnsafeTestDatabase, match="TEST_APP_DATABASE_URL: the database name must end") as info:
+        check_test_database(app_test_url, app_url=None, label="TEST_APP_DATABASE_URL")
+    assert SECRET not in str(info.value)

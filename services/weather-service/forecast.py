@@ -74,10 +74,14 @@ class ForecastService:
         return await asyncio.shield(task)
 
     def _fetch_finished(self, cell: Cell, task: asyncio.Task[Forecast]) -> None:
-        if self._fetching.get(cell) is task:
-            del self._fetching[cell]
+        self._forget_if_current(cell, task)
         if not task.cancelled():
             task.exception()  # every caller gets the outcome from its await; this only marks it as read
+
+    def _forget_if_current(self, cell: Cell, task: asyncio.Task[Forecast]) -> None:
+        # A newer fetch may own this cell's entry by now: remove it only if it is still this task's.
+        if self._fetching.get(cell) is task:
+            del self._fetching[cell]
 
     async def _fetch(self, cell: Cell) -> Forecast:
         lat, lon = cell_center(cell)

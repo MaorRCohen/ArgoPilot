@@ -289,3 +289,20 @@ def test_the_failure_never_shows_the_url_or_the_key():
     shown = str(info.value) + "".join(traceback.format_exception(info.value))
     assert SECRET_KEY not in shown
     assert "open-meteo.test" not in shown
+
+
+def test_an_integer_too_large_for_a_float_is_a_provider_failure():
+    from provider import parse_forecast
+
+    body = open_meteo_body()
+    body["daily"]["et0_fao_evapotranspiration"][0] = 10**400
+    with pytest.raises(ProviderError, match="too large"):
+        parse_forecast(body, 8)
+
+
+def test_an_http_date_without_a_zone_is_read_as_utc(clock):
+    from provider import _retry_after_s
+
+    # NOW is 2026-11-17 08:00 UTC. "-0000" means UTC but leaves the zone out, so the date is read as UTC.
+    response = httpx.Response(429, headers={"Retry-After": "Wed, 18 Nov 2026 08:00:30 -0000"})
+    assert _retry_after_s(response) == 86430.0

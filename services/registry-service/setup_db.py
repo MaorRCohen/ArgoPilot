@@ -136,15 +136,15 @@ def apply_migrations(conn: Connection) -> None:
 
 
 def grant_app_access(conn: Connection) -> None:
-    # PostgreSQL only: SQLite has no GRANT. Tables created later get the privileges by default;
-    # plot_photos is granted explicitly for databases that already exist.
+    # PostgreSQL only: SQLite has no GRANT. Every table that exists now (the tables are created just before this
+    # runs, so default privileges alone would miss them) and every table created later get the same privileges.
     if conn.dialect.name != "postgresql":
         return
     conn.exec_driver_sql(
         "ALTER DEFAULT PRIVILEGES FOR ROLE registry_owner IN SCHEMA public "
         "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO registry_app"
     )
-    conn.exec_driver_sql("GRANT SELECT, INSERT, UPDATE, DELETE ON plot_photos TO registry_app")
+    conn.exec_driver_sql("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO registry_app")
 
 
 def make_engine(url: str) -> Engine:
