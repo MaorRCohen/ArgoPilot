@@ -49,3 +49,7 @@ The tests run the gate on the fixtures in `fixtures/`. The fixtures are reports 
 - uv exit code 0 or 1 means the report is valid. Any other code fails the gate: uv crashed or could not reach its advisory data.
 - npm: the critical count comes from `metadata.vulnerabilities.critical`. In real mode, the npm exit code must agree with it.
 - A severity that no source can give passes with a warning. Sources that are unreachable fail the gate.
+
+## Backlog
+
+- Dependabot for GitHub Actions, to bump the pinned action SHAs. Pinning stops automatic security updates, so the SHAs need a bot to move them.

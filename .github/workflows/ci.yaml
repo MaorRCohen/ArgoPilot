@@ -104,9 +104,6 @@ jobs:
           - target: services/frontend
             ecosystem: npm
 
-    env:
-      NODE_MAJOR: "24"
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -129,15 +126,18 @@ jobs:
           (cd "${{ matrix.target }}" && uv audit --locked --preview-features audit-command,json-output --output-format json) > "$RUNNER_TEMP/report.json" || uv_exit=$?
           (cd tools/audit-gate && uv run --locked python audit_gate.py uv "$RUNNER_TEMP/report.json" --uv-exit-code "$uv_exit")
 
+      - name: Set up Node (version from .nvmrc)
+        if: matrix.ecosystem == 'npm'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: services/frontend/.nvmrc
+          package-manager-cache: false
+
       - name: Audit npm lockfile and gate
         if: matrix.ecosystem == 'npm'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if [ "$(node -p 'process.versions.major')" != "$NODE_MAJOR" ]; then
-            echo "Node $NODE_MAJOR is pinned; this runner has $(node -v)"
-            exit 1
-          fi
           npm_exit=0
           (cd services/frontend && npm audit --json --package-lock-only --audit-level=critical) > "$RUNNER_TEMP/report.json" || npm_exit=$?
           (cd tools/audit-gate && uv run --locked python audit_gate.py npm "$RUNNER_TEMP/report.json" --npm-exit-code "$npm_exit")

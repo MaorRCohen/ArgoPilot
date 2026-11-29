@@ -1150,7 +1150,7 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 
 ### 181. uv pinned to 0.13.6; Node checked, not installed
 - **AI suggested:** `actions/setup-node` for the frontend.
-- **I decided:** uv is pinned to 0.13.6, the version that produced the preview JSON I tested. The repo has no `setup-node` action, and a new action needs approval, so the npm step checks the runner's Node major (`NODE_MAJOR: "24"`) and fails if it differs. 24 is an assumption and is not verified on GitHub yet.
+- **I decided:** uv is pinned to 0.13.6, the version that produced the preview JSON I tested. For npm, the first version of this entry checked the runner's Node major instead of installing Node. Superseded by 185.
 - **Why:** the JSON schema is experimental, so an uv upgrade could break the gate without warning. A real Node pin needs `setup-node`, which is for the owner to approve.
 - **Research:** `setup-uv` `version` input; npm `auditReportVersion` 2 (the npm sample).
 
@@ -1169,3 +1169,10 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **AI suggested:** `--no-dev`, to audit production packages only.
 - **I decided:** the audit runs `uv audit --locked` on the full lock, including dev packages.
 - **Why:** the spec's command has no `--no-dev`. Test tools run on the CI runner, so their advisories count too.
+
+### 185. npm audit: Node from actions/setup-node, version read from .nvmrc
+- **AI suggested:** keep the runner's preinstalled Node and check its major version, with the number guessed (24).
+- **I decided:** `actions/setup-node` v7.1.0 (`949feb2413d6458794dcd2491c4babbbce0c15c1`, the owner's `git ls-remote` check), with `node-version-file: services/frontend/.nvmrc`. The file holds `26.13.1`, the version on the owner's machine. `package-manager-cache: false`, since the audit never installs packages. The Node check from 181 is removed. My guess of 24 was wrong: the check would have failed on the first run. The Playwright job will add `cache: npm` later.
+- **Why:** setup-node's README recommends always pinning the version, and runner images change under an unpinned Node. The npm version comes with Node and sets the audit report format, so it must not drift. One `.nvmrc` is the single source for local and CI. A new action needs approval, which the owner gave.
+- **Research:** the setup-node README recommendation is cited by the owner (not re-read here); `git ls-remote` on the v7.1.0 tag gives the same commit.
+- **Backlog:** Dependabot for GitHub Actions to bump the pinned SHAs (see `tools/audit-gate/README.md`).
