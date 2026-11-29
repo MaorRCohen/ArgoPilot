@@ -1319,3 +1319,9 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `AWS_S3_BUCKET`, `AWS_REGION` and `AWS_S3_BUCKET_OWNER` are GitHub repository variables (`vars.*`). The deploy job passes them to the instance with the same `envs` list as the secrets. `deploy.sh` stops at once, naming every variable that is missing, and it checks that the owner is 12 digits.
 - **Why:** configuration belongs outside the code. The repository is public, so constants in the script are visible to anyone. These values are not secrets: they identify the bucket, and the instance role gives the access. As variables, a new bucket needs no commit.
 - **Research:** `services/registry-service/config.py` treats an owner id that is not 12 digits as missing, so a typo would show only at upload time; the early check catches it on the deploy instead.
+
+### 211. SonarCloud on PR 13: 22 open findings in the deploy code, and the fixes
+- **Found:** S6506 (2): the uv download's `curl` calls did not restrict the protocol, so a redirect could leave HTTPS. S7679 (20): `deploy.sh` used positional parameters directly inside functions.
+- **I decided:** all four download `curl` calls (uv and its checksum, Node and its checksums) get `--proto '=https' --tlsv1.2`. Every function assigns its positional parameters to `local` variables first and uses only those. No behaviour change, and the checks stay: the SHA256 comparison is the second layer.
+- **Why:** `--proto '=https'` also governs redirects. Tested with curl 8.5 against a local HTTPS server that answers 302 to plain http: without the flag the plain-http payload was downloaded; with it, curl refused the redirect. Without this, a redirect could swap the uv or Node tarball on the wire. The health-check `curl` to `http://127.0.0.1` keeps plain http: it is not a download, and the flag would break it.
+- **Not run:** shellcheck (the owner runs it locally).

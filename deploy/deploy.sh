@@ -62,9 +62,10 @@ wait_for() {
 
 # A password goes into a URL and into SQL, so only characters that need no escaping are allowed.
 check_secret() {
-  local value=${!1:-}
-  [[ -n $value ]] || die "$1 is not set (GitHub environment secret, see README)"
-  [[ $value =~ ^[A-Za-z0-9._~-]+$ ]] || die "$1 has characters outside A-Z a-z 0-9 . _ ~ -"
+  local name=$1 value
+  value=${!name:-}
+  [[ -n $value ]] || die "$name is not set (GitHub environment secret, see README)"
+  [[ $value =~ ^[A-Za-z0-9._~-]+$ ]] || die "$name has characters outside A-Z a-z 0-9 . _ ~ -"
 }
 
 # The photo bucket settings are repository variables (not secrets), passed in by the CI bootstrap.
@@ -135,8 +136,8 @@ ensure_uv() {
   local tmp
   tmp=$(mktemp -d)
   log "installing uv $UV_VERSION (release tarball, SHA256 checked)"
-  curl -fsSL -o "$tmp/$asset" "$base/$asset"
-  curl -fsSL -o "$tmp/$asset.sha256" "$base/$asset.sha256"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/$asset" "$base/$asset"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/$asset.sha256" "$base/$asset.sha256"
   (cd "$tmp" && sha256sum -c "$asset.sha256")
   tar -xzf "$tmp/$asset" -C "$tmp"
   install -m 0755 "$(find "$tmp" -type f -name uv -print -quit)" /usr/local/bin/uv
@@ -145,8 +146,8 @@ ensure_uv() {
 
 ensure_node() {  # $1 = version from services/frontend/.nvmrc
   local version=$1 tarball base
-  tarball="node-v$1-linux-x64.tar.xz"
-  base="https://nodejs.org/dist/v$1"
+  tarball="node-v$version-linux-x64.tar.xz"
+  base="https://nodejs.org/dist/v$version"
   if [[ -x $NODE_DIR/bin/node && $("$NODE_DIR/bin/node" --version) == "v$version" ]]; then
     log "node v$version already present"
     return
@@ -154,8 +155,8 @@ ensure_node() {  # $1 = version from services/frontend/.nvmrc
   local tmp
   tmp=$(mktemp -d)
   log "installing node v$version (official tarball, SHA256 from SHASUMS256.txt)"
-  curl -fsSL -o "$tmp/$tarball" "$base/$tarball"
-  curl -fsSL -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/$tarball" "$base/$tarball"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/SHASUMS256.txt" "$base/SHASUMS256.txt"
   (cd "$tmp" && grep -F "  $tarball" SHASUMS256.txt | sha256sum -c -)
   rm -rf "$NODE_DIR"
   mkdir "$NODE_DIR"
@@ -164,12 +165,12 @@ ensure_node() {  # $1 = version from services/frontend/.nvmrc
 }
 
 build_services() {  # $1 = release folder
-  local service
+  local folder=$1 service
   for service in registry-service weather-service planner-service; do
-    (cd "$1/services/$service" && uv sync --locked --no-build)
+    (cd "$folder/services/$service" && uv sync --locked --no-build)
   done
   (
-    cd "$1/services/frontend" || exit 1
+    cd "$folder/services/frontend" || exit 1
     export PATH="$NODE_DIR/bin:$PATH" NEXT_TELEMETRY_DISABLED=1
     npm ci --ignore-scripts
     npm run build
@@ -181,16 +182,17 @@ build_services() {  # $1 = release folder
 }
 
 ensure_release() {  # $1 = commit sha
-  local dir=$RELEASES/$1
+  local sha=$1 dir
+  dir=$RELEASES/$sha
   if [[ -f $dir/.complete ]]; then
-    log "release $1 already present: reused"
+    log "release $sha already present: reused"
     touch "$dir/.complete"   # the last use counts for keeping the newest releases
     return
   fi
-  log "installing release $1"
+  log "installing release $sha"
   rm -rf "$dir"
   mkdir "$dir"
-  git --git-dir="$REPO" archive "$1" | tar -x -C "$dir"
+  git --git-dir="$REPO" archive "$sha" | tar -x -C "$dir"
   build_services "$dir"
   chown -R ubuntu:agropilot "$dir"
   chmod -R u+rwX,go+rX,go-w "$dir"
@@ -257,14 +259,15 @@ ensure_postgres() {
 }
 
 ensure_role() {  # $1 = role, $2 = its password (already checked)
-  if [[ $(echo "SELECT 1 FROM pg_roles WHERE rolname = '$1';" | psql_admin) == 1 ]]; then
-    log "role $1 already present"
+  local role=$1 password=$2
+  if [[ $(echo "SELECT 1 FROM pg_roles WHERE rolname = '$role';" | psql_admin) == 1 ]]; then
+    log "role $role already present"
   else
-    log "installing role $1"
-    echo "CREATE ROLE $1 LOGIN;" | psql_admin
+    log "installing role $role"
+    echo "CREATE ROLE $role LOGIN;" | psql_admin
   fi
-  printf "ALTER ROLE %s LOGIN PASSWORD '%s';\n" "$1" "$2" | psql_admin
-  log "password of $1 set from its GitHub secret"
+  printf "ALTER ROLE %s LOGIN PASSWORD '%s';\n" "$role" "$password" | psql_admin
+  log "password of $role set from its GitHub secret"
 }
 
 db_exists() {
@@ -272,10 +275,10 @@ db_exists() {
 }
 
 backup_database() {  # $1 = commit sha; keeps the newest $KEEP_BACKUPS
-  local file stamp old
+  local sha=$1 file stamp old
   local -a backups
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  file=$BACKUPS/registry-$stamp-$1.dump
+  file=$BACKUPS/registry-$stamp-$sha.dump
   log "backing up $PG_DB before the migrations: $file"
   (umask 077; docker exec "$PG_CONTAINER" pg_dump -U postgres -d "$PG_DB" -Fc > "$file.tmp")
   mv "$file.tmp" "$file"
@@ -288,9 +291,10 @@ backup_database() {  # $1 = commit sha; keeps the newest $KEEP_BACKUPS
 }
 
 run_migrations() {  # $1 = release folder; setup_db.py runs migrations/*.sql and the seed (once) as registry_owner
+  local folder=$1
   log "applying migrations and the seed as registry_owner"
   (
-    cd "$1/services/registry-service" || exit 1
+    cd "$folder/services/registry-service" || exit 1
     export DATABASE_URL="postgresql+psycopg://registry_app:${PG_APP_PASSWORD}@127.0.0.1:$PG_PORT/$PG_DB"
     export DATABASE_OWNER_URL="postgresql+psycopg://registry_owner:${PG_OWNER_PASSWORD}@127.0.0.1:$PG_PORT/$PG_DB"
     .venv/bin/python setup_db.py
@@ -298,7 +302,8 @@ run_migrations() {  # $1 = release folder; setup_db.py runs migrations/*.sql and
 }
 
 write_env() {  # $1 = file name in $SHARED. Read from stdin and written from scratch: owner agropilot, mode 600
-  local dest=$SHARED/$1 tmp
+  local name=$1 dest tmp
+  dest=$SHARED/$name
   tmp=$(mktemp "$SHARED/.env.XXXXXX")
   cat > "$tmp"
   install -m 600 -o agropilot -g agropilot "$tmp" "$dest"
@@ -339,13 +344,13 @@ retire_old_registry_unit() {  # the manual setup's registry.service (it ran from
 }
 
 install_units() {  # $1 = release folder; daemon-reload only when a unit file changed
-  local unit changed=0
+  local folder=$1 unit changed=0
   for unit in "${UNITS[@]}"; do
-    if cmp -s "$1/deploy/systemd/$unit.service" "/etc/systemd/system/$unit.service"; then
+    if cmp -s "$folder/deploy/systemd/$unit.service" "/etc/systemd/system/$unit.service"; then
       log "$unit.service already present"
     else
       log "installing $unit.service"
-      install -m 644 "$1/deploy/systemd/$unit.service" "/etc/systemd/system/$unit.service"
+      install -m 644 "$folder/deploy/systemd/$unit.service" "/etc/systemd/system/$unit.service"
       changed=1
     fi
     systemctl enable --quiet "$unit.service"
@@ -358,9 +363,10 @@ install_units() {  # $1 = release folder; daemon-reload only when a unit file ch
 }
 
 switch_current() {  # $1 = release folder; only after a complete build. Atomic: a temporary link, then rename
-  ln -sfn "$1" "$CURRENT.new"
+  local folder=$1
+  ln -sfn "$folder" "$CURRENT.new"
   mv -T "$CURRENT.new" "$CURRENT"
-  log "current -> $1"
+  log "current -> $folder"
 }
 
 restart_services() {
