@@ -1,20 +1,23 @@
 """Fail a dependency audit only when a finding is critical. See README.md.
 
-    uv:  audit_gate.py uv REPORT --uv-exit-code CODE [--osv-dir DIR]
-    npm: audit_gate.py npm REPORT [--npm-exit-code CODE]
+    uv:  audit_gate.py --format uv --tool-exit-code CODE [--offline-set NAME] < report.json
+    npm: audit_gate.py --format npm [--tool-exit-code CODE] < report.json
 
-Real mode (uv without --osv-dir, npm with --npm-exit-code) looks ids up online, prints ::warning:: lines and,
-when GITHUB_STEP_SUMMARY is set, writes the table there. Fixture mode reads local files only.
+The report comes on stdin only. The gate never opens a path from the command line, and it never builds a path
+from report content: --offline-set picks a folder under fixtures/ by name, and its records come from listings.
+Real mode (uv without --offline-set, npm with --tool-exit-code) prints ::warning:: lines and, when
+GITHUB_STEP_SUMMARY is set, writes the table there. Offline mode reads one fixtures set and prints plain warnings.
 """
 
 import argparse
 import json
 import os
 import re
+import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
 
@@ -25,6 +28,9 @@ OSV_URL = "https://api.osv.dev/v1/vulns/{}"
 GITHUB_URL = "https://api.github.com/advisories/{}"
 ATTEMPTS = 4  # one try and 3 retries
 TIMEOUT_S = 10
+MAX_REPORT_BYTES = 20 * 1024 * 1024
+FIXTURES = Path(__file__).resolve().parent / "fixtures"  # constant base for --offline-set
+SOURCES = ("osv", "github")
 UV_OK_EXIT_CODES = {0, 1}  # 1 = uv found advisories; any other code means uv itself failed
 UV_SCHEMA = "preview"
 NPM_REPORT_VERSION = 2
@@ -65,8 +71,16 @@ class Result:
     warnings: list
 
 
+@dataclass
+class Source:
+    """One source folder of an offline set, indexed from a directory listing."""
+
+    records: dict = field(default_factory=dict)  # advisory id -> Path of its .json record
+    unreachable: set = field(default_factory=set)  # advisory ids with a .unreachable marker
+
+
 def checked_id(adv_id):
-    """Reject an advisory id with unsafe characters before it reaches a URL or a path."""
+    """Reject an advisory id with unsafe characters before it reaches a URL or a lookup."""
     if not isinstance(adv_id, str) or not SAFE_ID.fullmatch(adv_id) or ".." in adv_id or adv_id.startswith("."):
         raise GateError(f"invalid advisory id: {adv_id!r}")
     return adv_id
@@ -119,14 +133,6 @@ def _github_headers():
     return headers
 
 
-def record_path(root, folder, adv_id, suffix):
-    """Offline record file. It must resolve inside --osv-dir: a symlink could point out of it."""
-    path = (root / folder / f"{checked_id(adv_id)}{suffix}").resolve()
-    if not path.is_relative_to(root):
-        raise GateError(f"record path leaves --osv-dir: {adv_id}")
-    return path
-
-
 def _request_json(url, headers):
     """One attempt. Returns the JSON, or None for a 404. Network and HTTP errors are OSError; bad JSON is ValueError."""
     request = urllib.request.Request(url, headers=headers)
@@ -153,14 +159,12 @@ def _online(url_template, headers):
     return fetch
 
 
-def _offline(root, folder):
-    root = root.resolve()
-
+def _offline(source):
     def fetch(adv_id):
-        if record_path(root, folder, adv_id, ".unreachable").exists():
+        if adv_id in source.unreachable:
             raise Unreachable(adv_id)
-        path = record_path(root, folder, adv_id, ".json")
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        path = source.records.get(adv_id)
+        return json.loads(path.read_text(encoding="utf-8")) if path else None
 
     return fetch
 
@@ -211,11 +215,36 @@ class Lookup:
         return None, unreachable, False
 
 
-def read_json(path):
+def read_report():
+    """The whole report from stdin, capped at MAX_REPORT_BYTES."""
+    data = sys.stdin.buffer.read(MAX_REPORT_BYTES + 1)
+    if len(data) > MAX_REPORT_BYTES:
+        raise GateError("report on stdin is larger than 20 MB")
+    if not data.strip():
+        raise GateError("no report on stdin")
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise GateError(f"cannot read {path.name} as JSON") from e
+        return json.loads(data)
+    except ValueError as e:
+        raise GateError("report on stdin is not valid JSON") from e
+
+
+def _index_source(folder):
+    source = Source()
+    for path in folder.iterdir():
+        if path.suffix == ".json":
+            source.records[path.stem] = path
+        elif path.suffix == ".unreachable":
+            source.unreachable.add(path.stem)
+    return source
+
+
+def load_offline_set(name):
+    """Pick fixtures/NAME by comparing folder names. No path is built from NAME or from an advisory id."""
+    sets = {folder.name: folder for folder in FIXTURES.iterdir() if folder.is_dir()}
+    if name not in sets:
+        raise GateError(f"unknown --offline-set {name!r}; available: {', '.join(sorted(sets))}")
+    listed = {folder.name: folder for folder in sets[name].iterdir() if folder.is_dir()}
+    return {source: _index_source(listed[source]) if source in listed else Source() for source in SOURCES}
 
 
 def _uv_entries(data):
@@ -240,10 +269,10 @@ def _uv_fields(entry):
     return adv_id, package, version, aliases
 
 
-def _fetchers(osv_dir):
-    if osv_dir is None:
+def _fetchers(offline):
+    if offline is None:
         return _online(OSV_URL, {"User-Agent": "audit-gate"}), _online(GITHUB_URL, _github_headers())
-    return _offline(osv_dir, "osv"), _offline(osv_dir, "github")
+    return _offline(offline["osv"]), _offline(offline["github"])
 
 
 def _uv_row(adv_id, package, version, sev, unreachable, via_alias):
@@ -266,11 +295,11 @@ def _record_uv(result, row):
         result.warnings.append(f"{where}: severity unknown, no source has it; passed")
 
 
-def check_uv(report, exit_code, osv_dir):
+def check_uv(data, exit_code, offline):
     if exit_code not in UV_OK_EXIT_CODES:
         raise GateError(f"uv exited with code {exit_code}; the report cannot be trusted")
-    entries = _uv_entries(read_json(report))
-    lookup = Lookup(*_fetchers(osv_dir))
+    entries = _uv_entries(data)
+    lookup = Lookup(*_fetchers(offline))
     result = Result(rows=[], failures=[], warnings=[])
     for entry in entries:
         adv_id, package, version, aliases = _uv_fields(entry)
@@ -316,8 +345,7 @@ def _npm_rows(data):
     ]
 
 
-def check_npm(report, exit_code):
-    data = read_json(report)
+def check_npm(data, exit_code):
     if not isinstance(data, dict):
         raise GateError("npm report is not a JSON object")
     _check_npm_header(data)
@@ -350,31 +378,24 @@ def write_step_summary(path, title, result):
         fh.write("\n".join(lines) + "\n")
 
 
-def _resolved(text):
-    return Path(text).resolve()
-
-
 def parse_args(argv):
-    parser = argparse.ArgumentParser(description="Fail a dependency audit only on critical findings.")
-    tools = parser.add_subparsers(dest="tool", required=True)
-    uv = tools.add_parser("uv")
-    uv.add_argument("report", type=_resolved)
-    uv.add_argument("--uv-exit-code", type=int, required=True)
-    uv.add_argument("--osv-dir", type=_resolved, help="offline: read OSV/GitHub records from this folder")
-    npm = tools.add_parser("npm")
-    npm.add_argument("report", type=_resolved)
-    npm.add_argument("--npm-exit-code", type=int, help="real mode: must agree with the critical count")
+    parser = argparse.ArgumentParser(description="Fail a dependency audit only on critical findings. Report on stdin.")
+    parser.add_argument("--format", choices=["uv", "npm"], required=True)
+    parser.add_argument("--tool-exit-code", type=int, help="exit code of uv audit or npm audit")
+    parser.add_argument("--offline-set", metavar="NAME", help="uv only: read records from fixtures/NAME")
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    real = args.osv_dir is None if args.tool == "uv" else args.npm_exit_code is not None
+    real = args.offline_set is None if args.format == "uv" else args.tool_exit_code is not None
     try:
-        if args.tool == "uv":
-            result = check_uv(args.report, args.uv_exit_code, args.osv_dir)
+        data = read_report()
+        if args.format == "uv":
+            offline = load_offline_set(args.offline_set) if args.offline_set else None
+            result = check_uv(data, args.tool_exit_code, offline)
         else:
-            result = check_npm(args.report, args.npm_exit_code)
+            result = check_npm(data, args.tool_exit_code)
     except GateError as e:
         print(f"FAIL: {e}")
         return 1
@@ -389,7 +410,7 @@ def main(argv=None):
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if real and summary_path:
-        write_step_summary(summary_path, f"Dependency audit ({args.tool})", result)
+        write_step_summary(summary_path, f"Dependency audit ({args.format})", result)
     return 1 if result.failures else 0
 
 
