@@ -1123,3 +1123,49 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `sonar.tests` lists the three service test folders explicitly, and `sonar.exclusions=**/tests/**` keeps the same files out of the source set. The duplication came only from the network and AWS guard in the three `conftest.py` files, so the guard stays in each service. TODO: add `services/frontend/tests` to `sonar.tests` in the Playwright step. PR #13's check reads the default branch, so it stays red until the merge; verify it on main after the merge.
 - **Why:** SonarCloud leaves test code out of duplication, so declaring the folders as tests fixes the 13.9% without hiding anything. A file indexed as both source and test fails the analysis, so the exclusion is needed. Explicit folders, because automatic analysis rejects wildcards in `sonar.tests`. The services do not import each other, so a shared package would add coupling for no gain.
 - **Research:** SonarCloud docs, "Automatic analysis" (`sonar.sources` and `sonar.tests` take directory lists, no wildcards) and "Analysis scope" (`sonar.exclusions` takes wildcard patterns and applies to non-test files). The "indexed twice" failure as reported by the owner.
+
+### 177. uv reports have no severity: look each id up in OSV
+- **AI suggested:** fail on any uv finding (uv's own exit code), or keep a local severity table.
+- **I decided:** the gate looks each advisory id up in OSV (`api.osv.dev/v1/vulns/{id}`). With no severity, it follows the aliases: the report's own list first, then OSV's, GHSA before the rest. A GHSA id that OSV cannot rate is also asked at GitHub (`GITHUB_TOKEN` when set). Results are cached per id. No findings means no network call.
+- **Why:** uv exits 1 for any advisory, so its exit code cannot tell a critical from a moderate. The real lockfiles have no findings, so CI makes no lookup for them.
+- **Research:** the uv sample report (schema `preview`, no severity field, aliases on each entry); OSV API (`database_specific.severity`, `severity[]` vectors); GitHub REST, global security advisories (`severity`, `cvss.score`).
+
+### 178. Critical = GHSA label CRITICAL, or a CVSS base score of 9.0 or more
+- **AI suggested:** trust the label only, or the score only.
+- **I decided:** either rule makes a finding critical. Scores for v2, v3 and v4 vectors come from the `cvss` library, and the highest score counts. A vector the library cannot parse fails the gate. Fixture `uv-cvss-critical` has label HIGH and CVSS 9.8, so it fails.
+- **Why:** CVSS v4 is not a simple formula, so a hand-written one would be wrong for some vectors. The highest score is the fail-closed choice: a wrong label cannot hide a critical.
+- **Research:** `cvss` on PyPI (3.6): `CVSS2`, `CVSS3`, `CVSS4` with `base_score`. Checked: v3 `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` gives 9.8.
+
+### 179. Unreachable sources fail the gate; a severity no source has passes with a warning
+- **AI suggested:** pass when the sources are down, as most audit tools do.
+- **I decided:** if a source was unreachable and no severity was found, the gate fails with `severity unknown: sources unreachable`. If every source answered (404 or no severity), the finding is UNKNOWN: it passes, with one `::warning::` per id. A 404 means no data, not an outage. Each request has a 10 s timeout and 3 retries.
+- **Why:** an outage could hide a critical, so a green run must mean every source was asked. One source down with the other saying 404 also fails, because the down source never answered. An advisory no source rates is a fact about that advisory, so a warning is the right output.
+- **Research:** OSV and GitHub both answer 404 for an unknown id; the fallback path is covered by `uv-alias-github` and `uv-unreachable`.
+
+### 180. Exit codes: uv 0 or 1 counts as a valid report, anything else fails; no `|| true`
+- **AI suggested:** `|| true` after `uv audit`, so the job keeps going.
+- **I decided:** the workflow records uv's code with `|| uv_exit=$?` and passes it to the gate. The gate accepts 0 and 1 and fails on any other code (uv crashed, or could not reach its advisory data). An empty or invalid report, or an unknown schema, also fails.
+- **Why:** `|| true` hides the code, so a crashed uv leaves an empty report and a passing job. Keeping the code visible turns that into a failure.
+- **Research:** GitHub Actions default shell (`bash -e`): a failing command stops the step, so the code must be captured on purpose.
+
+### 181. uv pinned to 0.13.6; Node checked, not installed
+- **AI suggested:** `actions/setup-node` for the frontend.
+- **I decided:** uv is pinned to 0.13.6, the version that produced the preview JSON I tested. The repo has no `setup-node` action, and a new action needs approval, so the npm step checks the runner's Node major (`NODE_MAJOR: "24"`) and fails if it differs. 24 is an assumption and is not verified on GitHub yet.
+- **Why:** the JSON schema is experimental, so an uv upgrade could break the gate without warning. A real Node pin needs `setup-node`, which is for the owner to approve.
+- **Research:** `setup-uv` `version` input; npm `auditReportVersion` 2 (the npm sample).
+
+### 182. npm: one run, count from metadata, checked against npm's exit code
+- **AI suggested:** one run per severity level, or recount the advisories in the gate.
+- **I decided:** one `npm audit --json --package-lock-only --audit-level=critical`. The verdict uses `metadata.vulnerabilities.critical`. In real mode the gate fails if its verdict disagrees with npm's exit code.
+- **Why:** `--audit-level` does not filter the JSON (the npm sample lists moderate and high advisories), so one run gives the full table. A recount could differ from npm's own count. The exit-code check catches an edited or stale report.
+- **Research:** the npm sample (auditReportVersion 2, exit 1 with one critical); the frontend's real report (0 findings).
+
+### 183. Fixtures are reports plus local advisory records, run offline; two extra policy fixtures
+- **AI suggested:** mock the lookups inside the tests.
+- **I decided:** the tests run the gate as a subprocess on each fixture, so the real code path runs with no network. Required: uv critical, high, unreachable, no-severity; npm critical, high. Extra: `uv-cvss-critical` (the score rule overrides a HIGH label) and `uv-alias-github` (a PYSEC with no severity, whose alias is down in OSV, so GitHub decides).
+- **Why:** a subprocess test checks exit codes the way CI sees them. Local records keep CI free of live calls, and the ids are synthetic.
+
+### 184. Dev dependencies are audited too
+- **AI suggested:** `--no-dev`, to audit production packages only.
+- **I decided:** the audit runs `uv audit --locked` on the full lock, including dev packages.
+- **Why:** the spec's command has no `--no-dev`. Test tools run on the CI runner, so their advisories count too.

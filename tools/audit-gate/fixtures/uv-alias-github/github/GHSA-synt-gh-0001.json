@@ -1,0 +1,5 @@
+{
+  "ghsa_id": "GHSA-synt-gh-0001",
+  "severity": "critical",
+  "cvss": {"vector_string": null, "score": 9.1}
+}
