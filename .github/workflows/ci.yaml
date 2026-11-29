@@ -176,11 +176,11 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: services/frontend
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Install Chromium and its system libraries
         working-directory: services/frontend
-        run: npx playwright install --with-deps chromium
+        run: npx --no-install playwright install --with-deps chromium
 
       - name: Block Open-Meteo and AWS, then prove they are unreachable
         run: |

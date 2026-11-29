@@ -1231,3 +1231,21 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** only the `chromium` project (Desktop Chrome). The Firefox and WebKit projects are removed.
 - **Why:** CI runs `npx playwright install --with-deps chromium`, so the other two browsers would not be there on the runner. The template's two projects would fail in CI. Adding one later means one entry in `projects`, plus its install in the `ui` job.
 - **Research:** the install line in `.github/workflows/ci.yaml`; the browsers installed on the owner's machine (Chromium, Firefox and WebKit, from the template) are a local extra.
+
+### 195. The ui job installs npm packages without their install scripts
+- **AI suggested:** keep the default `npm ci`, so each package's install script runs.
+- **I decided:** `npm ci --ignore-scripts` in the `ui` job. If a package later needs its install script, the job fails, and that package is named and allowed one at a time (`npm rebuild <package>`), not by turning the flag off.
+- **Why:** an install script runs arbitrary code from a package on the runner, and the job needs no such script. It is the same rule as `uv --no-build` (entry 186): the job takes only the parts it needs and runs no build step from source. Sonar flagged it as a security hotspot.
+- **Research:** a clean copy of `services/` (no `node_modules`, `.venv`, `.env*` or `registry.db`): `npm ci --ignore-scripts`, `npm run build` and `npx --no-install playwright test` all passed. The build log shows no warning about a skipped script.
+
+### 196. npx runs only the locked Playwright in node_modules, never a download
+- **AI suggested:** plain `npx playwright install`.
+- **I decided:** `npx --no-install playwright install --with-deps chromium`. It is the only `npx` in `ci.yaml`.
+- **Why:** without the flag, `npx` downloads the named package when it is not installed locally, and the version then comes from the registry instead of `package-lock.json`. With the flag, a missing install is an error, and the only `playwright` that runs is the one from the lockfile (`@playwright/test` ^1.65.1, pinned by the lock).
+- **Research:** the clean copy ran `npx --no-install playwright test` with the locked package; the CI step is the same command with `install`.
+
+### 197. Simpler patterns for the browser tests: no nested quantifiers, no leading `.*`, no nested template literals
+- **AI suggested:** keep `/Water for\s+(\d+ h\s*)?\d+ min/` and `/.*\.setup\.ts/`, as written.
+- **I decided:** `/Water for (?:\d+ h )?\d+ min/` (one literal space between the parts), `testMatch: /\.setup\.ts$/` (anchored at the end of the path), and the log path built in a separate `logFile()` helper, so `logTo()` has no template inside a template.
+- **Why:** the Sonar finding is about overlapping or nested quantifiers and a leading `.*`, which can backtrack on long input. The page's text has one space between the parts (`recommendation.tsx` writes `{" "}` and `{i > 0 ? " " : null}`), so the single-space pattern matches the same text. The seven sample strings in the check (`25 min`, `2 h 15 min`, `10 h 5 min`, `No irrigation today`, `min` alone, `2 h min`, `15 mins`) give the same result for old and new, and both browser runs pass with the new pattern.
+- **Research:** the two local runs and the clean-copy run use the new pattern; the setup project still runs first (`[setup]` in the output).

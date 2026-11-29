@@ -10,7 +10,8 @@ const url = (port: number) => `http://${HOST}:${port}`;
 // Playwright does not write a webServer's output to files, so each command redirects it to one log.
 const LOG_DIR = path.join(__dirname, 'e2e-logs');
 fs.mkdirSync(LOG_DIR, { recursive: true });
-const logTo = (name: string) => `> "${path.join(LOG_DIR, `${name}.log`)}" 2>&1`;
+const logFile = (name: string) => path.join(LOG_DIR, `${name}.log`);
+const logTo = (name: string) => `> "${logFile(name)}" 2>&1`;
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -36,7 +37,7 @@ export default defineConfig({
 
   projects: [
     // Runs once before the browser tests: it sets the registry data the tests depend on.
-    { name: 'setup', testMatch: /.*\.setup\.ts/ },
+    { name: 'setup', testMatch: /\.setup\.ts$/ },
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
