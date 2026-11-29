@@ -1176,3 +1176,9 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **Why:** setup-node's README recommends always pinning the version, and runner images change under an unpinned Node. The npm version comes with Node and sets the audit report format, so it must not drift. One `.nvmrc` is the single source for local and CI. A new action needs approval, which the owner gave.
 - **Research:** the setup-node README recommendation is cited by the owner (not re-read here); `git ls-remote` on the v7.1.0 tag gives the same commit.
 - **Backlog:** Dependabot for GitHub Actions to bump the pinned SHAs (see `tools/audit-gate/README.md`).
+
+### 186. SonarCloud on PR #13: advisory ids reach file paths; every uv run uses --no-build
+- **AI suggested:** trust the ids, since the report comes from our own CI.
+- **I decided:** an advisory id must match one allow-list (GHSA, CVE, PYSEC, OSV, GO, RUSTSEC, SNYK); anything else exits 1 with `invalid advisory id`. Offline record paths are resolved and must stay inside the resolved `--osv-dir`, so a symlink cannot point out. Report and folder paths are resolved when the arguments are parsed. Aliases are checked when the gate looks them up. Every `uv run` in `ci.yaml` gets `--no-build`.
+- **Why:** the offline record file name was built from the id inside the report. That id is data from an external advisory database, so `../../x` or `GHSA-aaaa/bbbb` would have read a file outside the folder. The allow-list stops the shape of the id; `resolve()` and `is_relative_to` stop the symlink case, which the shape check cannot see. `--no-build` stops a CI job from compiling a package from source.
+- **Research:** the 76 ids and aliases in the uv sample all match the allow-list (checked offline). No locked package is sdist-only (checked in `uv.lock`), so `--no-build` installs everything from wheels. Fixture ids were renamed to shapes the allow-list accepts (for example `PYSEC-2099-0001`).

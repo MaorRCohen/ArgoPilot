@@ -4,9 +4,9 @@
   "vulnerabilities": [
     {
       "dependency": {"name": "synth-gh", "version": "6.0.0"},
-      "id": "PYSEC-synt-gh-0001",
-      "display_id": "PYSEC-synt-gh-0001",
-      "aliases": ["GHSA-synt-gh-0001"],
+      "id": "PYSEC-2099-0002",
+      "display_id": "PYSEC-2099-0002",
+      "aliases": ["GHSA-synt-ghub-0001"],
       "summary": null,
       "description": "Fixture only. The PYSEC record has no severity; its alias is reached through OSV (down), so GitHub decides.",
       "link": "https://example.invalid/PYSEC-synt-gh-0001",

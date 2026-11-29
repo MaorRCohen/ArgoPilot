@@ -1,5 +1,6 @@
 """Runs the gate as a subprocess on every fixture. Offline: fixture mode never touches the network."""
 
+import json
 import os
 import subprocess
 import sys
@@ -49,7 +50,8 @@ def test_uv_fixture_exit_code(name, expected_exit):
 
 def test_uv_critical_is_decided_by_label():
     line = table_row(run_gate(*uv_args("uv-critical")).stdout, "GHSA-synt-crit-0001")
-    assert "CRITICAL" in line and line.endswith("label")
+    assert "CRITICAL" in line
+    assert line.endswith("label")
 
 
 def test_uv_unreachable_names_the_reason():
@@ -59,17 +61,46 @@ def test_uv_unreachable_names_the_reason():
 
 def test_uv_no_severity_emits_the_warning_in_fixture_mode():
     stdout = run_gate(*uv_args("uv-no-severity")).stdout
-    assert any(line.startswith("warning:") and "PYSEC-synt-0001" in line for line in stdout.splitlines())
+    assert any(line.startswith("warning:") and "PYSEC-2099-0001" in line for line in stdout.splitlines())
 
 
 def test_uv_cvss_critical_overrides_a_high_label():
     line = table_row(run_gate(*uv_args("uv-cvss-critical")).stdout, "GHSA-synt-cvss-0001")
-    assert "HIGH" in line and line.endswith("cvss")
+    assert "HIGH" in line
+    assert line.endswith("cvss")
 
 
 def test_uv_alias_github_fallback_is_decided_by_alias_label():
-    line = table_row(run_gate(*uv_args("uv-alias-github")).stdout, "PYSEC-synt-gh-0001")
-    assert "CRITICAL" in line and line.endswith("alias/label")
+    line = table_row(run_gate(*uv_args("uv-alias-github")).stdout, "PYSEC-2099-0002")
+    assert "CRITICAL" in line
+    assert line.endswith("alias/label")
+
+
+def write_uv_report(folder, adv_id):
+    report = folder / "report.json"
+    entry = {"dependency": {"name": "synth", "version": "1.0.0"}, "id": adv_id}
+    report.write_text(json.dumps({"schema": {"version": "preview"}, "vulnerabilities": [entry]}))
+    return report
+
+
+@pytest.mark.parametrize("adv_id", ["../../etc/passwd", "GHSA-aaaa/bbbb-cccc"])
+def test_advisory_id_outside_the_allow_list_is_rejected(tmp_path, adv_id):
+    report = write_uv_report(tmp_path, adv_id)
+    result = run_gate("uv", str(report), "--uv-exit-code", "1", "--osv-dir", str(tmp_path))
+    assert result.returncode == 1
+    assert "invalid advisory id" in result.stdout
+
+
+def test_record_that_resolves_outside_osv_dir_is_rejected(tmp_path):
+    osv_dir = tmp_path / "osv-dir"
+    (osv_dir / "osv").mkdir(parents=True)
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"database_specific": {"severity": "HIGH"}}')
+    (osv_dir / "osv" / "GHSA-aaaa-bbbb-cccc.json").symlink_to(outside)
+    report = write_uv_report(tmp_path, "GHSA-aaaa-bbbb-cccc")
+    result = run_gate("uv", str(report), "--uv-exit-code", "1", "--osv-dir", str(osv_dir))
+    assert result.returncode == 1
+    assert "leaves --osv-dir" in result.stdout
 
 
 @pytest.mark.parametrize("report, expected_exit", [(NPM_CRITICAL, 1), (NPM_HIGH, 0)])

@@ -4,8 +4,8 @@
   "vulnerabilities": [
     {
       "dependency": {"name": "synth-none", "version": "4.0.0"},
-      "id": "PYSEC-synt-0001",
-      "display_id": "PYSEC-synt-0001",
+      "id": "PYSEC-2099-0001",
+      "display_id": "PYSEC-2099-0001",
       "aliases": ["CVE-0000-0002", "GHSA-synt-none-0001"],
       "summary": null,
       "description": "Fixture only: no severity in any source.",
