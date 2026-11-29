@@ -1,5 +1,19 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## End-to-end tests (Playwright)
+
+The browser tests start the whole stack themselves: registry, weather, planner and frontend, on ports 18000 to 18003 and 13000. Open-Meteo is a stub, and the registry runs on a temp copy of the demo data. Your own services and `registry.db` are not used.
+
+Before the first run, install the Python dependencies of the three services (`uv sync --locked` in `services/registry-service`, `services/weather-service` and `services/planner-service`). Then, in this folder, with Node 26.13.1 (`.nvmrc`):
+
+```bash
+npm ci
+npx playwright install chromium     # once
+npm run test:e2e                    # or: npx playwright test --ui
+```
+
+The first run builds the frontend, so it takes a few minutes. Each server writes its log to `e2e-logs/`. After a failure, `npx playwright show-report` opens the report, and `test-results/` holds the traces.
+
 ## Getting Started
 
 First, run the development server:

@@ -1120,7 +1120,7 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 
 ### 176. SonarCloud: test folders declared as tests, kept out of the source set
 - **AI suggested:** `sonar.cpd.exclusions` (hides the duplication), `pytest-socket` (a new dependency in three services), a shared test package (couples the independent services), or leaving `sonar.tests` unset.
-- **I decided:** `sonar.tests` lists the three service test folders explicitly, and `sonar.exclusions=**/tests/**` keeps the same files out of the source set. The duplication came only from the network and AWS guard in the three `conftest.py` files, so the guard stays in each service. TODO: add `services/frontend/tests` to `sonar.tests` in the Playwright step. PR #13's check reads the default branch, so it stays red until the merge; verify it on main after the merge.
+- **I decided:** `sonar.tests` lists the three service test folders explicitly, and `sonar.exclusions=**/tests/**` keeps the same files out of the source set. The duplication came only from the network and AWS guard in the three `conftest.py` files, so the guard stays in each service. Done in the Playwright change: `services/frontend/tests` is in `sonar.tests`. PR #13's check reads the default branch, so it stays red until the merge; verify it on main after the merge.
 - **Why:** SonarCloud leaves test code out of duplication, so declaring the folders as tests fixes the 13.9% without hiding anything. A file indexed as both source and test fails the analysis, so the exclusion is needed. Explicit folders, because automatic analysis rejects wildcards in `sonar.tests`. The services do not import each other, so a shared package would add coupling for no gain.
 - **Research:** SonarCloud docs, "Automatic analysis" (`sonar.sources` and `sonar.tests` take directory lists, no wildcards) and "Analysis scope" (`sonar.exclusions` takes wildcard patterns and applies to non-test files). The "indexed twice" failure as reported by the owner.
 
@@ -1189,3 +1189,45 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** the report is read from stdin, capped at 20 MB; empty or larger input fails. `--offline-set NAME` selects a folder by comparing names in one listing of a constant base, `tools/audit-gate/fixtures`. Its record files come from listings of that folder, and an advisory id is only a dictionary key, never part of a path. In CI, the shell opens the report and the gate reads it on stdin. The shell records uv's and npm's exit codes with `|| code=$?`, not with a pipe.
 - **Why:** the check from entry 186 tested that a record path stayed inside `--osv-dir`, but `--osv-dir` itself came from the command line. SonarCloud flagged that anchor (L216), so the taint was never broken. With no path from the command line and none built from input, nothing is left to traverse. A pipe would give the exit code of its last command and lose uv's or npm's. The CI pattern is `… > report.json || code=$?`, not a bare `…; code=$?`: GitHub runs `run:` steps with `bash -e`, so a failing `uv audit` would stop the step before `code=$?` ran, and the gate would never see the code.
 - **Research:** GitHub Actions default shell on Linux (`bash -e`, as in entry 180). The tests cover the unknown-set listing, empty stdin and stdin over 20 MB.
+
+### 188. The Open-Meteo stand-in is a stub server that checks the request, not a browser mock
+- **AI suggested:** `page.route()` to fake the weather response in the browser.
+- **I decided:** `weather-service/tests/open_meteo_stub.py` answers `/v1/forecast` with the fake data from `tests/fakes.py`, with no rain. A parameter that is unknown, missing or changed gets 400, and the reason is in the body. Only Open-Meteo is faked; the four services run as they are.
+- **Why:** `page.route` sees only the browser's own requests. The weather call is made on the server (browser, frontend, planner, weather, then Open-Meteo), so a route would never see it. The 400 rule makes a change in what weather-service asks for fail the test, instead of passing against a stub that no longer matches the API.
+- **Research:** the call chain in `planner-service/clients.py` and `weather-service/provider.py` (`_params`). Checked by hand against the running stub: the real query gets 200; an extra `apikey`, a missing `forecast_days`, `precipitation_unit=inch`, 3 days, a bad latitude and an unknown path each get 400 or 404 with the reason.
+
+### 189. The stack runs on dedicated ports from a temp copy of the demo data, never on the developer's services
+- **AI suggested:** `reuseExistingServer: !process.env.CI`, and the developer's own `registry.db`.
+- **I decided:** ports 18000 (registry), 18001 (weather), 18002 (planner), 18003 (Open-Meteo stub) and 13000 (frontend), with `reuseExistingServer: false`. The registry starts on a copy seeded in a temp folder by `seed_registry.sh` (the migrations are applied there too). Each server gets its settings from the webServer `env`, so the test run does not depend on a local `.env`.
+- **Why:** a reused server can be an old build or hold other data, and then the test says nothing about this code. Running against `registry.db` would let the setup project (entry 190) change the owner's plan. A real environment variable beats `.env` in each `config.py`, so `env` settles every value the run uses.
+- **Research:** Playwright 1.65.1 `webServer` options in `node_modules/playwright/types/test.d.ts` (`cwd`, `env`, `reuseExistingServer`, `timeout`). The entries start one after another, in array order (`createPluginSetupTasks` in `node_modules/playwright/lib/runner/index.js`). A `next build` with a logging probe on ports 18000 to 18002 made no request: the build needs none of the services, so the start order only matters at runtime.
+
+### 190. The season is over in the demo data, so a setup project moves North block's planting date through the registry API
+- **AI suggested:** `page.clock` to move the date in the browser, or a global setup that runs SQL.
+- **I decided:** a setup project (`tests/season.setup.ts`, a dependency of `chromium`) finds North block with `GET /v1/plots` and sets `planting_date` to the UTC date 30 days ago with `PATCH /v1/plots/{id}`. It checks the 200 and the new date. No SQL in the tests.
+- **Why:** the planner works out the day on the server, so a browser clock changes nothing on the page. The demo North block was planted on 2026-03-01, which is 273 days ago, past the 145 days of the default tomato row, so the season has ended. A date relative to the run stays valid on any day. The PATCH goes through the same checks as a grower's edit (no future date, known ids); SQL would skip them and tie the test to the table layout.
+- **Research:** `planner-service/crop_profiles.json` (tomato, the row with `default: true`: Mediterranean, 145 days); `planner-service/engine.py` (`season_ended` when the stage is `ended`, after `total_days`); `registry-service/main.py` `update_plot` (the planting-date check).
+
+### 191. The exact check: "Water for N min" and no season warning
+- **AI suggested:** `toBeVisible()` on the plan heading.
+- **I decided:** `h1#today` must match `/Water for\s+(\d+ h\s*)?\d+ min/`, and the page must not contain "Show the plan anyway" or "This crop's usual season is over".
+- **Why:** when the season is over, the plan is still in the page, inside a closed `<details>`. `toHaveText` reads that text whether or not it is shown, so the heading alone passes with the warning on screen. The absence checks catch that case. The regex allows hours and minutes and does not fix the amount, because the amount depends on the day the test runs.
+- **Research:** the `<details>` in `src/app/plots/[id]/page.tsx` (the plan is rendered in the closed `<details>` when the season has ended). Playwright's `toHaveText` reads the text of the element without checking that it is visible.
+
+### 192. CI blocks Open-Meteo and AWS in /etc/hosts and proves the block before the tests run
+- **AI suggested:** trust that the browser test needs no internet, or mock the network inside the browser.
+- **I decided:** the `ui` job maps five hosts to `0.0.0.0` in `/etc/hosts` (Open-Meteo, the photo bucket's two names, `s3`, and STS), then runs `curl` against each. If one answers, the job fails before the tests start. The AWS variables are empty for the tests, and `AWS_S3_BUCKET` is not set.
+- **Why:** a test that reaches the internet by accident can pass for days and then fail. A blocked name makes an outside call fail at once, and the `curl` check proves the block works, so a green run means no call left the runner.
+- **Research:** not run here (it edits `/etc/hosts`) and not yet on a runner. The first CI run is the proof: the step's log shows that all five hosts are blocked.
+
+### 193. On failure: a trace and a screenshot of each failing test, and one log file per server
+- **AI suggested:** `trace: 'on-first-retry'`, the setting from the template.
+- **I decided:** `trace: 'retain-on-failure'` and `screenshot: 'only-on-failure'`. Each webServer command writes its output to `e2e-logs/<server>.log`. The `ui` job uploads the report, `test-results/` and `e2e-logs/` even when the tests fail.
+- **Why:** `on-first-retry` keeps a trace only after a retry, so the first failure, the one to read, would have none. `webServer` can send its output to `pipe` or `ignore` only (no file option), so each command redirects its own output.
+- **Research:** the `stdout` and `stderr` options in `node_modules/playwright/types/test.d.ts` (`'pipe' | 'ignore'`). The upload paths match the folders the config writes to.
+
+### 194. Chromium only: the browser tests run in the one browser CI installs
+- **AI suggested:** keep the Firefox and WebKit projects from the template.
+- **I decided:** only the `chromium` project (Desktop Chrome). The Firefox and WebKit projects are removed.
+- **Why:** CI runs `npx playwright install --with-deps chromium`, so the other two browsers would not be there on the runner. The template's two projects would fail in CI. Adding one later means one entry in `projects`, plus its install in the `ui` job.
+- **Research:** the install line in `.github/workflows/ci.yaml`; the browsers installed on the owner's machine (Chromium, Firefox and WebKit, from the template) are a local extra.

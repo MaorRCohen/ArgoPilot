@@ -42,3 +42,14 @@ next-env.d.ts
 
 # Keep the example file in git
 !.env.example
+
+# Playwright
+node_modules/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
+
+# Playwright reports
+/e2e-logs/
