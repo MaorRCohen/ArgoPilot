@@ -1,0 +1,26 @@
+[Unit]
+Description=AgroPilot planner-service (127.0.0.1:8002)
+After=network-online.target agropilot-registry.service agropilot-weather.service
+Wants=network-online.target
+
+[Service]
+User=agropilot
+Group=agropilot
+WorkingDirectory=/opt/agropilot/current/services/planner-service
+# Settings come from this file (deploy.sh writes it). config.py reads real environment variables first.
+EnvironmentFile=/opt/agropilot/shared/planner-service.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/agropilot/current/services/planner-service/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8002
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

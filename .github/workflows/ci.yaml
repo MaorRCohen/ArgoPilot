@@ -220,24 +220,84 @@ jobs:
           name: e2e-server-logs
           path: services/frontend/e2e-logs/
 
+  # The deploy scripts (deploy/*.sh). shellcheck is preinstalled on the Ubuntu runner.
+  shellcheck:
+    name: shellcheck (deploy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint deploy/*.sh
+        run: shellcheck deploy/*.sh
+
+  # Runs on EC2 only for a push to main, after every check above passed. The "production" group queues a second
+  # deploy instead of cancelling the first. The bootstrap fetches this commit and runs deploy/deploy.sh from it.
+  deploy:
+    name: deploy (production)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, audit, ui, shellcheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          PG_OWNER_PASSWORD: ${{ secrets.PG_OWNER_PASSWORD }}
+          PG_APP_PASSWORD: ${{ secrets.PG_APP_PASSWORD }}
+          DEPLOY_SHA: ${{ github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          # Exported into the script (not put on a command line). The first deploy also installs Docker and Node.
+          envs: PG_OWNER_PASSWORD,PG_APP_PASSWORD,DEPLOY_SHA,REPO_URL
+          command_timeout: 25m
+          script_stop: true
+          script: |
+            set -euo pipefail
+            # Bootstrap, kept small: git, then this commit into the cache clone. The script that runs is the one
+            # in this commit, so re-running an old green deploy runs that commit's script too.
+            if ! command -v git >/dev/null 2>&1; then
+              sudo apt-get update -q
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
+            fi
+            sudo mkdir -p /opt/agropilot
+            if [ ! -d /opt/agropilot/repo ]; then sudo git init -q --bare /opt/agropilot/repo; fi
+            sudo git --git-dir=/opt/agropilot/repo fetch -q --depth=1 "$REPO_URL" "$DEPLOY_SHA"
+            script=$(mktemp)
+            trap 'rm -f "$script"' EXIT
+            sudo git --git-dir=/opt/agropilot/repo show "$DEPLOY_SHA:deploy/deploy.sh" > "$script"
+            sudo --preserve-env=PG_OWNER_PASSWORD,PG_APP_PASSWORD bash "$script" "$DEPLOY_SHA"
+
   # The single required check. A skipped job counts as success for GitHub, so this job runs always() and
-  # reads every result itself: it passes only if each job it needs succeeded.
+  # reads every result itself: it passes only if each job it needs succeeded. It does not need deploy.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [test, audit, ui]
+    needs: [test, audit, ui, shellcheck]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       TEST_RESULT: ${{ needs.test.result }}
       AUDIT_RESULT: ${{ needs.audit.result }}
       UI_RESULT: ${{ needs.ui.result }}
+      SHELLCHECK_RESULT: ${{ needs.shellcheck.result }}
     steps:
       - name: Every needed job must succeed
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$AUDIT_RESULT" = "success" ] && [ "$UI_RESULT" = "success" ]; then
+          if [ "$TEST_RESULT" = "success" ] && [ "$AUDIT_RESULT" = "success" ] && [ "$UI_RESULT" = "success" ] && [ "$SHELLCHECK_RESULT" = "success" ]; then
             echo "all jobs passed"
           else
-            echo "test: $TEST_RESULT, audit: $AUDIT_RESULT, ui: $UI_RESULT"
+            echo "test: $TEST_RESULT, audit: $AUDIT_RESULT, ui: $UI_RESULT, shellcheck: $SHELLCHECK_RESULT"
             exit 1
           fi

@@ -1249,3 +1249,66 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `/Water for (?:\d+ h )?\d+ min/` (one literal space between the parts), `testMatch: /\.setup\.ts$/` (anchored at the end of the path), and the log path built in a separate `logFile()` helper, so `logTo()` has no template inside a template.
 - **Why:** the Sonar finding is about overlapping or nested quantifiers and a leading `.*`, which can backtrack on long input. The page's text has one space between the parts (`recommendation.tsx` writes `{" "}` and `{i > 0 ? " " : null}`), so the single-space pattern matches the same text. The seven sample strings in the check (`25 min`, `2 h 15 min`, `10 h 5 min`, `No irrigation today`, `min` alone, `2 h min`, `15 mins`) give the same result for old and new, and both browser runs pass with the new pattern.
 - **Research:** the two local runs and the clean-copy run use the new pattern; the setup project still runs first (`[setup]` in the output).
+
+### 198. bash over Ansible or cloud-init for the EC2 setup
+- **AI suggested:** an Ansible playbook, or cloud-init on the instance.
+- **I decided:** one bash script, `deploy/deploy.sh`, that CI runs over SSH on every deploy.
+- **Why:** one language and one file for the whole stack, and no extra tool on the instance or in CI. cloud-init runs once per instance, but the deploy runs for every commit. Ansible would add a tool and an inventory for four services.
+- **Research:** the old `deploy-registry.yaml` already ran bash over SSH; `deploy.sh` replaces its inline script.
+
+### 199. Release folders with an atomic symlink; no automatic rollback; three releases kept
+- **AI suggested:** roll back automatically when a health check fails.
+- **I decided:** each commit builds into `releases/<sha>`. `current` moves only after the build completes (a temporary link, then `mv -T`). A failed health check makes the job red and stays red. To go back, re-run an older green deploy. The newest three releases and `current` are kept.
+- **Why:** p3.md asks for the re-run. An automatic rollback would start an older build on a database that newer migrations may already have changed, and the red deploy would disappear from the Actions log. A finished release is reused, so going back is fast.
+- **Research:** `prune_releases` ran against fake folders in the scratchpad: the newest three plus `current` kept, an unfinished build removed.
+
+### 200. The script comes from the commit being deployed
+- **AI suggested:** `git pull` in a checkout on the instance, then run its `deploy/deploy.sh` (the old workflow did `git reset --hard`).
+- **I decided:** the CI bootstrap fetches the commit into a bare cache clone (`/opt/agropilot/repo`), reads `deploy/deploy.sh` from that commit with `git show`, and runs it. The script then extracts that commit into its release folder.
+- **Why:** a checkout on disk changes when `main` moves, so an old green run would run the new script. With `git show`, a re-run runs the script of the commit it deploys.
+- **Research:** `envs` in `appleboy/ssh-action` sends the values as `export NAME=value` lines in the script (the default `envs_format`), so the passwords never reach a command line.
+
+### 201. One deploy at a time, a lock, and a disk check first
+- **I decided:** CI `concurrency: production` with `cancel-in-progress: false`: a second deploy waits and is not cancelled. The script takes `flock -n` on `/var/lock/agropilot-deploy.lock`. It refuses to start below 2 GB free.
+- **Why:** two deploys at once would both migrate and move `current`. A full disk stops `npm ci` or `pg_dump` halfway.
+- **Research:** the 2 GB figure is my estimate (a `.venv` per service, plus `node_modules` and `.next`). Check it on the first deploy.
+
+### 202. shellcheck runs in CI; the required check does not wait for deploy
+- **AI suggested:** add the deploy job to `ci-ok`.
+- **I decided:** `shellcheck deploy/*.sh` is its own job, and `ci-ok` needs it. `deploy` is not in `ci-ok`: it runs only on `main`, so on a pull request it is skipped and the required check would need special handling.
+- **Why:** a deploy is a side effect, not a check of the code. Its run belongs to the push that caused it.
+
+### 203. PostgreSQL in Docker: pinned to major 16, a random superuser, and a wait for the real server
+- **AI suggested:** `postgres:latest`, and a `pg_isready` check right after `docker run`.
+- **I decided:** `postgres:16`, the major of the local server (psql 16.15). CI's test service is `postgres:16.4`, the same major. The superuser password is `openssl rand -hex 32`, written once to `/opt/agropilot/shared/pg-superuser` (600, root), never in GitHub. The data lives at `/var/lib/postgresql/data` (16; 18 and later use `/var/lib/postgresql`). The port is bound to `127.0.0.1:5432` only, with `--restart unless-stopped` and a `pg_isready` healthcheck.
+- **Why:** `latest` could move to a new major and fail on the old data. On the first start, initdb runs a temporary server that answers `pg_isready` and the socket, and then the server restarts. The deploy waits for a TCP login as the superuser, and only then creates the roles.
+- **Research:** a throwaway PostgreSQL 16 cluster in the scratchpad: TCP login, the roles, `setup_db.py` run twice. The container's initdb behaviour is from the image's documentation and was not run here (no Docker on this machine). The first deploy on the new instance is that check.
+
+### 204. Role passwords are set on every run, and only safe characters are allowed
+- **I decided:** each deploy runs `ALTER ROLE ... PASSWORD` for `registry_owner` and `registry_app` from the GitHub secrets. A secret must match `[A-Za-z0-9._~-]`, or the script refuses it.
+- **Why:** a rotated secret takes effect on the next run, and nothing drifts. The character rule removes the need for URL-encoding and SQL quoting code. Passwords go to `psql` over stdin, or into the environment, never onto a command line.
+
+### 205. A backup before every migration, seven kept
+- **I decided:** `pg_dump -Fc` of `registry` into `/opt/agropilot/backups` (600) before `setup_db.py`, only when the database exists. The newest seven are kept. The backups stay on the instance's disk (backlog: S3).
+- **Why:** a migration is the one step that can damage data. The first deploy has nothing to save, and the log says so.
+
+### 206. The seed is written once; `deploy_meta` marks it
+- **AI suggested:** keep `setup_db.py` as it was, which writes the seed rows on every run.
+- **I decided:** `migrations/002_deploy_meta.sql` creates `deploy_meta`. `setup_db.py` writes the seed rows only when no `seeded` row exists, then writes that row. `seed_registry.sh` writes the row too. A test removes a plot on purpose and checks that a second setup run does not bring it back.
+- **Why:** the old seed re-inserts its rows by id on every run (`ON CONFLICT DO NOTHING`), so a plot the owner deleted would come back on the next deploy. The migration is additive, so the old code still runs on the new schema during the switch.
+- **Research:** `tests/test_setup_db.py`. Both backends passed: SQLite and PostgreSQL (238 tests each; the PostgreSQL run used a throwaway cluster in the scratchpad).
+
+### 207. One user and sandboxed units; Python and Node outside any home folder
+- **AI suggested:** run the services as `ubuntu` from `/home/ubuntu`, as the old manual setup did.
+- **I decided:** user `agropilot` (no login, no home, no sudo). Units `agropilot-registry`, `-weather`, `-planner` and `-frontend`, with the prefix so they never clash with the old `registry.service`, which the script removes. Hardening: `NoNewPrivileges`, `PrivateTmp`, `PrivateDevices`, `ProtectSystem=strict`, `ProtectHome`, `ProtectKernelTunables`, `ProtectKernelModules`, `RestrictSUIDSGID`. uv's Python lives in `/opt/agropilot/python` and Node in `/opt/agropilot/node`. The units run those binaries directly, never uv or npm. Next.js writes its cache under `.next/cache`, which the deploy links to `/var/cache/agropilot-frontend` (systemd `CacheDirectory`).
+- **Why:** `ProtectHome` would hide a Python or Node under a home folder. The release is read-only at run time, so the one writable folder is named and nothing else is.
+- **Research:** `systemd-analyze verify` on the four units. The binary paths do not exist on this machine, so only the syntax was checked. The deploy prints the exposure score of each unit; the first deploy's numbers are the record.
+
+### 208. The bucket name and account id are constants in the script; the SSH host key is not pinned
+- **I decided:** the bucket name, region and the 12-digit account id are constants in `deploy/deploy.sh`, because the spec sets them and the script writes them. They are identifiers, not keys: the instance role gives the access, and no key is written. If the repository is public, they are visible; move them to repository variables if you prefer.
+- **Not decided:** the `fingerprint` input of `appleboy/ssh-action` (it pins the host key) stays unset, as in the old workflow. It needs the instance's host key fingerprint as a secret, which the spec does not list. Backlog.
+
+### 209. The clean-machine proof is not run yet
+- **AI suggested:** run the whole deploy on a new EC2 instance with nothing installed.
+- **I decided:** not run in this change. It needs the instance and the production secrets; this change was checked on the local machine only.
+- **Why:** the spec asks for it before the deploy counts as done. The first deploy on a new instance is the test of the first-run log, the Docker install and the health checks.

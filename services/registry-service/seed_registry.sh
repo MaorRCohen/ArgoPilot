@@ -112,5 +112,8 @@ for migration in "$migrations_dir"/*.sql; do
   sqlite3 "$db" < "$migration"
 done
 
+# The seed rows are written here, so mark them as seeded: setup_db.py must not write them again (deploy_meta).
+sqlite3 "$db" "INSERT INTO deploy_meta (key, value) VALUES ('seeded', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));"
+
 echo "Wrote $db"
 echo "  2 farms, 4 plots, 2 crops, 3 soils, 4 emitters"
