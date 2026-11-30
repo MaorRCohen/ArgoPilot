@@ -1,4 +1,5 @@
 import "server-only";
+import { connection } from "next/server";
 
 export type ServiceName = "registry-service" | "weather-service" | "planner-service";
 
@@ -33,6 +34,8 @@ export async function getJson<T>(
   path: string,
   timeoutMs: number,
 ): Promise<Result<T>> {
+  // Before the try: at build time this stops prerendering here, so no service is called during `next build`.
+  await connection();
   const fail = (status: number, code: string, detail: string, retryAfterS: number | null = null): Result<T> => ({
     ok: false,
     error: { service, status, code, detail, retryAfterS },
