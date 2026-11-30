@@ -15,15 +15,15 @@ def _database_name(url: str) -> str:
     return make_url(url).database or ""
 
 
-def check_test_database(test_url: str, app_url: str | None) -> None:
+def check_test_database(test_url: str, app_url: str | None, label: str = "TEST_DATABASE_URL") -> None:
     # The tests wipe TEST_DATABASE_URL. Its name must mark it as a test database (like Django's test_
-    # prefix), and it must never be the database the app itself uses.
+    # prefix), and it must never be the database the app itself uses. `label` names the variable in the message.
     test_name = _database_name(test_url)
     if not test_name.endswith(TEST_SUFFIX):
-        raise UnsafeTestDatabase("TEST_DATABASE_URL: the database name must end with '_test'.")
+        raise UnsafeTestDatabase(f"{label}: the database name must end with '_test'.")
     if app_url is not None and _database_name(app_url) == test_name:
         raise UnsafeTestDatabase(
-            "TEST_DATABASE_URL points to the same database as DATABASE_URL. "
+            f"{label} points to the same database as DATABASE_URL. "
             "Use a separate database whose name ends with '_test'."
         )
 

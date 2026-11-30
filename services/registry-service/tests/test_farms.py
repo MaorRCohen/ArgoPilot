@@ -110,11 +110,12 @@ def test_delete_farm_with_plots(client, assert_problem):
     assert response.json()["detail"] == "farm has 2 plots"
 
 
-def test_delete_empty_farm(client):
+def test_delete_empty_farm(client, assert_problem):
     farm_id = create_farm(client, "Empty farm").json()["id"]
 
     assert client.delete(f"/v1/farms/{farm_id}").status_code == 204
-    assert client.get(f"/v1/farms/{farm_id}").status_code == 404
+    assert_problem(client.get(f"/v1/farms/{farm_id}"), 404, "NOT_FOUND")
+    assert farm_id not in [farm["id"] for farm in client.get("/v1/farms").json()]
 
 
 def test_delete_farm_twice(client, assert_problem):

@@ -177,6 +177,7 @@ def test_create_plot_with_same_name_in_other_farm(client, plot_payload):
     response = create_plot(client, plot_payload(name="North block", farm_id=EAST_FARM_ID))
 
     assert response.status_code == 201
+    assert (response.json()["name"], response.json()["farm_id"]) == ("North block", EAST_FARM_ID)
 
 
 def test_create_plot_with_empty_name(client, plot_payload, assert_problem):
@@ -253,9 +254,9 @@ def test_create_plot_with_invalid_value(client, plot_payload, assert_problem, ov
     assert_problem(create_plot(client, plot_payload(**overrides)), 422, "VALIDATION")
 
 
-def test_delete_plot(client):
+def test_delete_plot(client, assert_problem):
     assert client.delete(f"/v1/plots/{NORTH_BLOCK_ID}").status_code == 204
-    assert client.get(f"/v1/plots/{NORTH_BLOCK_ID}").status_code == 404
+    assert_problem(client.get(f"/v1/plots/{NORTH_BLOCK_ID}"), 404, "NOT_FOUND")
 
 
 def test_delete_plot_twice(client, assert_problem):
@@ -272,6 +273,7 @@ def test_planting_date_accepted_where_it_is_already_tomorrow(client, plot_payloa
     )
 
     assert response.status_code == 201
+    assert response.json()["planting_date"] == "2026-11-04"
 
 
 def test_planting_date_rejected_where_it_is_still_today(client, plot_payload, assert_problem):

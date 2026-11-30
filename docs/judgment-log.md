@@ -1093,3 +1093,235 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** the photo routes take the plot id as a UUID, so FastAPI rejects other input with the usual 422 before any code runs. The S3 error log holds only the plot id and the exception class name: no request values, no filename, no headers, no exception message. Other routes and their Problem responses are unchanged.
 - **Why:** the old log wrote the exception message and the S3 key. A CR/LF in a path or a filename could forge a log line. `test_log_never_contains_a_value_from_the_request` sends a filename with CR/LF and checks it never reaches the log.
 - **Research:** CWE-117 (log injection). OWASP Logging Cheat Sheet: log validated data, never raw input.
+
+### 172. One CI workflow with a matrix and one required gate job
+- **AI suggested:** a separate workflow per service, or reusable workflows, with path filters so only changed services run.
+- **I decided:** one `.github/workflows/ci.yaml`. A matrix runs registry-service on SQLite and on PostgreSQL, weather-service and planner-service, with `fail-fast: false` and a timeout per job. The `audit` job moved in unchanged. A single job `ci-ok` needs all the others, runs `if: always()`, and passes only when each result is `success`. Pull requests cancel their older run (`cancel-in-progress` for pull requests only). Top-level `permissions: contents: read`. Caches come from `setup-uv`. All actions are the pinned SHAs already in the repo.
+- **Why:** the branch rule needs one required check. A job skipped by a path filter reports success, so a path-filtered required check would be green without running, and a required check that never runs stays pending. The `ci-ok` job reads the results itself, so a skipped or failed job cannot pass silently. Cancelling old pull-request runs saves runner time; main keeps every run so its history is complete. Least privilege: the workflow only reads the repo.
+- **Research:** GitHub Docs, "Using jobs in a workflow" (`needs`, `if: always()`); GitHub Docs, required status checks (skipped jobs report success); GitHub Docs, `concurrency`.
+
+### 173. PostgreSQL: one template per worker, one clone per test, app as registry_app
+- **AI suggested:** a database per worker, truncated between tests; or a transaction rolled back after each test; or the `pytest-postgresql` plugin.
+- **I decided:** `setup_db.run_setup` builds one template per xdist worker (`registry_tmpl_<worker>`), with the same migrations, grants and seed rows as the real setup. Each test clones it (`registry_test_<worker>_<random>`). Before a clone or a drop, other sessions on that database are ended with `pg_terminate_backend`. At the start of a run the controller drops leftovers from crashed runs; workers never drop, so one worker cannot remove another's template. Every name must match `registry_(test|tmpl)_*`, or the helper refuses before it touches the database. The app under test connects as `registry_app` through a new optional setting, `TEST_APP_DATABASE_URL`, which is required with `TEST_DATABASE_URL`. The setup grants privileges on all tables, not only on `plot_photos`, so `registry_app` can read and write the tables it uses.
+- **Why:** a template cannot be cloned while another session is open on it (PostgreSQL requires that), so the clone must end those sessions first. Truncating a shared database cannot run in parallel. A transaction rollback fails here because the app opens a new connection for each request, so its writes would not be in the test's transaction. `registry_app` is the least privilege the app has in production, so a test that passes would also pass with the real role. Clones keep every test isolated, and the regression test `test_pg_template.py` covers the case that would break the clone step.
+- **Research:** PostgreSQL docs, `CREATE DATABASE` (the template must have no other connected session); Mergify engineering article on per-test PostgreSQL databases from a template (cited by the owner); pytest-xdist docs (`PYTEST_XDIST_WORKER`).
+
+### 174. Coverage 100% on every service, no exclusions, network and AWS blocked, random order
+- **AI suggested:** `exclude_also` for code that is hard to reach; a combined report after xdist; a socket block in the tests; `pytest-randomly` to prove order does not matter; mutation testing later.
+- **I decided:** branch coverage with `fail_under = 100` on all three services. I added no `exclude_also` and no `pragma: no cover`. Where a branch could not be reached by a test, I reported it instead of excluding it (weather-service `forecast.py` 77 to 79, reported to the owner, not excluded). Each service's conftest blocks every connection and name lookup outside this machine, and the registry conftest also fakes AWS credentials and points the AWS config files at an empty file. Random order is `pytest-randomly`, on by default. CI runs with `-n auto` and writes one combined HTML report per matrix entry. Mutation testing (mutmut) goes to the Backlog in the README.
+- **Why:** an exclusion removes the line from the report, so the number stops meaning anything. A socket block makes an accidental call to a real service fail the test instead of passing silently. Order-independence is only proven by running in random order with different seeds. 100% coverage shows that every line ran, not that the result is right, so the tests now also check results, and mutation testing is the next step.
+- **Research:** coverage.py docs (branch coverage, `fail_under`, `exclude_also`); pytest-randomly docs (`--randomly-seed`); mutmut docs.
+
+### 175. Keep the in-flight identity check, extract it, and test it directly
+- **AI suggested:** delete the check, since only the task that owns the entry removes it today; or exclude the line from coverage.
+- **I decided:** keep the check in its own method, `_forget_if_current`, with a one-line comment on why it exists. Two unit tests call it with plain objects and no event loop: the entry belongs to this task (removed), or to a newer fetch (kept). No exclusion. Weather-service reaches 100% branch without it.
+- **Why:** the check protects the in-flight entry if someone later adds a cache reset or a second path that starts a fetch. Without it, a finished old task would delete a newer task's entry, and two provider calls could run for one cell. Deleting the check loses that protection; excluding it breaks the rule of no exclusions. Testing the method directly removes the dependence on event-loop timing, so the test is the same every run and in every order.
+- **Research:** single-flight implementations (the owner's review of them) remove an in-flight entry only if it is still the caller's own.
+
+### 176. SonarCloud: test folders declared as tests, kept out of the source set
+- **AI suggested:** `sonar.cpd.exclusions` (hides the duplication), `pytest-socket` (a new dependency in three services), a shared test package (couples the independent services), or leaving `sonar.tests` unset.
+- **I decided:** `sonar.tests` lists the three service test folders explicitly, and `sonar.exclusions=**/tests/**` keeps the same files out of the source set. The duplication came only from the network and AWS guard in the three `conftest.py` files, so the guard stays in each service. Done in the Playwright change: `services/frontend/tests` is in `sonar.tests`. PR #13's check reads the default branch, so it stays red until the merge; verify it on main after the merge.
+- **Why:** SonarCloud leaves test code out of duplication, so declaring the folders as tests fixes the 13.9% without hiding anything. A file indexed as both source and test fails the analysis, so the exclusion is needed. Explicit folders, because automatic analysis rejects wildcards in `sonar.tests`. The services do not import each other, so a shared package would add coupling for no gain.
+- **Research:** SonarCloud docs, "Automatic analysis" (`sonar.sources` and `sonar.tests` take directory lists, no wildcards) and "Analysis scope" (`sonar.exclusions` takes wildcard patterns and applies to non-test files). The "indexed twice" failure as reported by the owner.
+
+### 177. uv reports have no severity: look each id up in OSV
+- **AI suggested:** fail on any uv finding (uv's own exit code), or keep a local severity table.
+- **I decided:** the gate looks each advisory id up in OSV (`api.osv.dev/v1/vulns/{id}`). With no severity, it follows the aliases: the report's own list first, then OSV's, GHSA before the rest. A GHSA id that OSV cannot rate is also asked at GitHub (`GITHUB_TOKEN` when set). Results are cached per id. No findings means no network call.
+- **Why:** uv exits 1 for any advisory, so its exit code cannot tell a critical from a moderate. The real lockfiles have no findings, so CI makes no lookup for them.
+- **Research:** the uv sample report (schema `preview`, no severity field, aliases on each entry); OSV API (`database_specific.severity`, `severity[]` vectors); GitHub REST, global security advisories (`severity`, `cvss.score`).
+
+### 178. Critical = GHSA label CRITICAL, or a CVSS base score of 9.0 or more
+- **AI suggested:** trust the label only, or the score only.
+- **I decided:** either rule makes a finding critical. Scores for v2, v3 and v4 vectors come from the `cvss` library, and the highest score counts. A vector the library cannot parse fails the gate. Fixture `uv-cvss-critical` has label HIGH and CVSS 9.8, so it fails.
+- **Why:** CVSS v4 is not a simple formula, so a hand-written one would be wrong for some vectors. The highest score is the fail-closed choice: a wrong label cannot hide a critical.
+- **Research:** `cvss` on PyPI (3.6): `CVSS2`, `CVSS3`, `CVSS4` with `base_score`. Checked: v3 `AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H` gives 9.8.
+
+### 179. Unreachable sources fail the gate; a severity no source has passes with a warning
+- **AI suggested:** pass when the sources are down, as most audit tools do.
+- **I decided:** if a source was unreachable and no severity was found, the gate fails with `severity unknown: sources unreachable`. If every source answered (404 or no severity), the finding is UNKNOWN: it passes, with one `::warning::` per id. A 404 means no data, not an outage. Each request has a 10 s timeout and 3 retries.
+- **Why:** an outage could hide a critical, so a green run must mean every source was asked. One source down with the other saying 404 also fails, because the down source never answered. An advisory no source rates is a fact about that advisory, so a warning is the right output.
+- **Research:** OSV and GitHub both answer 404 for an unknown id; the fallback path is covered by `uv-alias-github` and `uv-unreachable`.
+
+### 180. Exit codes: uv 0 or 1 counts as a valid report, anything else fails; no `|| true`
+- **AI suggested:** `|| true` after `uv audit`, so the job keeps going.
+- **I decided:** the workflow records uv's code with `|| uv_exit=$?` and passes it to the gate. The gate accepts 0 and 1 and fails on any other code (uv crashed, or could not reach its advisory data). An empty or invalid report, or an unknown schema, also fails.
+- **Why:** `|| true` hides the code, so a crashed uv leaves an empty report and a passing job. Keeping the code visible turns that into a failure.
+- **Research:** GitHub Actions default shell (`bash -e`): a failing command stops the step, so the code must be captured on purpose.
+
+### 181. uv pinned to 0.13.6; Node checked, not installed
+- **AI suggested:** `actions/setup-node` for the frontend.
+- **I decided:** uv is pinned to 0.13.6, the version that produced the preview JSON I tested. For npm, the first version of this entry checked the runner's Node major instead of installing Node. Superseded by 185.
+- **Why:** the JSON schema is experimental, so an uv upgrade could break the gate without warning. A real Node pin needs `setup-node`, which is for the owner to approve.
+- **Research:** `setup-uv` `version` input; npm `auditReportVersion` 2 (the npm sample).
+
+### 182. npm: one run, count from metadata, checked against npm's exit code
+- **AI suggested:** one run per severity level, or recount the advisories in the gate.
+- **I decided:** one `npm audit --json --package-lock-only --audit-level=critical`. The verdict uses `metadata.vulnerabilities.critical`. In real mode the gate fails if its verdict disagrees with npm's exit code.
+- **Why:** `--audit-level` does not filter the JSON (the npm sample lists moderate and high advisories), so one run gives the full table. A recount could differ from npm's own count. The exit-code check catches an edited or stale report.
+- **Research:** the npm sample (auditReportVersion 2, exit 1 with one critical); the frontend's real report (0 findings).
+
+### 183. Fixtures are reports plus local advisory records, run offline; two extra policy fixtures
+- **AI suggested:** mock the lookups inside the tests.
+- **I decided:** the tests run the gate as a subprocess on each fixture, so the real code path runs with no network. Required: uv critical, high, unreachable, no-severity; npm critical, high. Extra: `uv-cvss-critical` (the score rule overrides a HIGH label) and `uv-alias-github` (a PYSEC with no severity, whose alias is down in OSV, so GitHub decides).
+- **Why:** a subprocess test checks exit codes the way CI sees them. Local records keep CI free of live calls, and the ids are synthetic.
+
+### 184. Dev dependencies are audited too
+- **AI suggested:** `--no-dev`, to audit production packages only.
+- **I decided:** the audit runs `uv audit --locked` on the full lock, including dev packages.
+- **Why:** the spec's command has no `--no-dev`. Test tools run on the CI runner, so their advisories count too.
+
+### 185. npm audit: Node from actions/setup-node, version read from .nvmrc
+- **AI suggested:** keep the runner's preinstalled Node and check its major version, with the number guessed (24).
+- **I decided:** `actions/setup-node` v7.1.0 (`949feb2413d6458794dcd2491c4babbbce0c15c1`, the owner's `git ls-remote` check), with `node-version-file: services/frontend/.nvmrc`. The file holds `26.13.1`, the version on the owner's machine. `package-manager-cache: false`, since the audit never installs packages. The Node check from 181 is removed. My guess of 24 was wrong: the check would have failed on the first run. The Playwright job will add `cache: npm` later.
+- **Why:** setup-node's README recommends always pinning the version, and runner images change under an unpinned Node. The npm version comes with Node and sets the audit report format, so it must not drift. One `.nvmrc` is the single source for local and CI. A new action needs approval, which the owner gave.
+- **Research:** the setup-node README recommendation is cited by the owner (not re-read here); `git ls-remote` on the v7.1.0 tag gives the same commit.
+- **Backlog:** Dependabot for GitHub Actions to bump the pinned SHAs (see `tools/audit-gate/README.md`).
+
+### 186. SonarCloud on PR #13: advisory ids reach file paths; every uv run uses --no-build
+- **AI suggested:** trust the ids, since the report comes from our own CI.
+- **I decided:** an advisory id must match one allow-list (GHSA, CVE, PYSEC, OSV, GO, RUSTSEC, SNYK); anything else exits 1 with `invalid advisory id`. Offline record paths are resolved and must stay inside the resolved `--osv-dir`, so a symlink cannot point out. Report and folder paths are resolved when the arguments are parsed. Aliases are checked when the gate looks them up. Every `uv run` in `ci.yaml` gets `--no-build`.
+- **Why:** the offline record file name was built from the id inside the report. That id is data from an external advisory database, so `../../x` or `GHSA-aaaa/bbbb` would have read a file outside the folder. The allow-list stops the shape of the id; `resolve()` and `is_relative_to` stop the symlink case, which the shape check cannot see. `--no-build` stops a CI job from compiling a package from source.
+- **Research:** the 76 ids and aliases in the uv sample all match the allow-list (checked offline). No locked package is sdist-only (checked in `uv.lock`), so `--no-build` installs everything from wheels. Fixture ids were renamed to shapes the allow-list accepts (for example `PYSEC-2099-0001`).
+- **Revised (review):** the per-prefix allow-list is gone. Per-prefix rules would fail CI on legitimate OSV alias formats (BIT-, DEBIAN-, RHSA-, and others). Every id, the finding's and each alias, must now use only `[A-Za-z0-9._:-]`, 3 to 100 characters, with no `..` and no leading `.`. That rejects `/` and `\`. An unusual format is looked up like any other, never skipped and never failed. Ids go into URLs percent-encoded (`quote(id, safe="")`, so `RHSA-2024:1234` becomes `RHSA-2024%3A1234`). Each derived record path is still resolved and must stay inside `--osv-dir`, as a second layer. Test: the `BIT-foo-2024-1` alias is looked up and decides the severity.
+
+### 187. The gate takes no paths from the command line: report on stdin, constant base, offline sets picked from listings
+- **AI suggested:** keep `--osv-dir`, but check that it lies under the repo, or resolve it and compare it with a root.
+- **I decided:** the report is read from stdin, capped at 20 MB; empty or larger input fails. `--offline-set NAME` selects a folder by comparing names in one listing of a constant base, `tools/audit-gate/fixtures`. Its record files come from listings of that folder, and an advisory id is only a dictionary key, never part of a path. In CI, the shell opens the report and the gate reads it on stdin. The shell records uv's and npm's exit codes with `|| code=$?`, not with a pipe.
+- **Why:** the check from entry 186 tested that a record path stayed inside `--osv-dir`, but `--osv-dir` itself came from the command line. SonarCloud flagged that anchor (L216), so the taint was never broken. With no path from the command line and none built from input, nothing is left to traverse. A pipe would give the exit code of its last command and lose uv's or npm's. The CI pattern is `… > report.json || code=$?`, not a bare `…; code=$?`: GitHub runs `run:` steps with `bash -e`, so a failing `uv audit` would stop the step before `code=$?` ran, and the gate would never see the code.
+- **Research:** GitHub Actions default shell on Linux (`bash -e`, as in entry 180). The tests cover the unknown-set listing, empty stdin and stdin over 20 MB.
+
+### 188. The Open-Meteo stand-in is a stub server that checks the request, not a browser mock
+- **AI suggested:** `page.route()` to fake the weather response in the browser.
+- **I decided:** `weather-service/tests/open_meteo_stub.py` answers `/v1/forecast` with the fake data from `tests/fakes.py`, with no rain. A parameter that is unknown, missing or changed gets 400, and the reason is in the body. Only Open-Meteo is faked; the four services run as they are.
+- **Why:** `page.route` sees only the browser's own requests. The weather call is made on the server (browser, frontend, planner, weather, then Open-Meteo), so a route would never see it. The 400 rule makes a change in what weather-service asks for fail the test, instead of passing against a stub that no longer matches the API.
+- **Research:** the call chain in `planner-service/clients.py` and `weather-service/provider.py` (`_params`). Checked by hand against the running stub: the real query gets 200; an extra `apikey`, a missing `forecast_days`, `precipitation_unit=inch`, 3 days, a bad latitude and an unknown path each get 400 or 404 with the reason.
+
+### 189. The stack runs on dedicated ports from a temp copy of the demo data, never on the developer's services
+- **AI suggested:** `reuseExistingServer: !process.env.CI`, and the developer's own `registry.db`.
+- **I decided:** ports 18000 (registry), 18001 (weather), 18002 (planner), 18003 (Open-Meteo stub) and 13000 (frontend), with `reuseExistingServer: false`. The registry starts on a copy seeded in a temp folder by `seed_registry.sh` (the migrations are applied there too). Each server gets its settings from the webServer `env`, so the test run does not depend on a local `.env`.
+- **Why:** a reused server can be an old build or hold other data, and then the test says nothing about this code. Running against `registry.db` would let the setup project (entry 190) change the owner's plan. A real environment variable beats `.env` in each `config.py`, so `env` settles every value the run uses.
+- **Research:** Playwright 1.65.1 `webServer` options in `node_modules/playwright/types/test.d.ts` (`cwd`, `env`, `reuseExistingServer`, `timeout`). The entries start one after another, in array order (`createPluginSetupTasks` in `node_modules/playwright/lib/runner/index.js`). A `next build` with a logging probe on ports 18000 to 18002 made no request: the build needs none of the services, so the start order only matters at runtime.
+
+### 190. The season is over in the demo data, so a setup project moves North block's planting date through the registry API
+- **AI suggested:** `page.clock` to move the date in the browser, or a global setup that runs SQL.
+- **I decided:** a setup project (`tests/season.setup.ts`, a dependency of `chromium`) finds North block with `GET /v1/plots` and sets `planting_date` to the UTC date 30 days ago with `PATCH /v1/plots/{id}`. It checks the 200 and the new date. No SQL in the tests.
+- **Why:** the planner works out the day on the server, so a browser clock changes nothing on the page. The demo North block was planted on 2026-03-01, which is 273 days ago, past the 145 days of the default tomato row, so the season has ended. A date relative to the run stays valid on any day. The PATCH goes through the same checks as a grower's edit (no future date, known ids); SQL would skip them and tie the test to the table layout.
+- **Research:** `planner-service/crop_profiles.json` (tomato, the row with `default: true`: Mediterranean, 145 days); `planner-service/engine.py` (`season_ended` when the stage is `ended`, after `total_days`); `registry-service/main.py` `update_plot` (the planting-date check).
+
+### 191. The exact check: "Water for N min" and no season warning
+- **AI suggested:** `toBeVisible()` on the plan heading.
+- **I decided:** `h1#today` must match `/Water for\s+(\d+ h\s*)?\d+ min/`, and the page must not contain "Show the plan anyway" or "This crop's usual season is over".
+- **Why:** when the season is over, the plan is still in the page, inside a closed `<details>`. `toHaveText` reads that text whether or not it is shown, so the heading alone passes with the warning on screen. The absence checks catch that case. The regex allows hours and minutes and does not fix the amount, because the amount depends on the day the test runs.
+- **Research:** the `<details>` in `src/app/plots/[id]/page.tsx` (the plan is rendered in the closed `<details>` when the season has ended). Playwright's `toHaveText` reads the text of the element without checking that it is visible.
+
+### 192. CI blocks Open-Meteo and AWS in /etc/hosts and proves the block before the tests run
+- **AI suggested:** trust that the browser test needs no internet, or mock the network inside the browser.
+- **I decided:** the `ui` job maps five hosts to `0.0.0.0` in `/etc/hosts` (Open-Meteo, the photo bucket's two names, `s3`, and STS), then runs `curl` against each. If one answers, the job fails before the tests start. The AWS variables are empty for the tests, and `AWS_S3_BUCKET` is not set.
+- **Why:** a test that reaches the internet by accident can pass for days and then fail. A blocked name makes an outside call fail at once, and the `curl` check proves the block works, so a green run means no call left the runner.
+- **Research:** not run here (it edits `/etc/hosts`) and not yet on a runner. The first CI run is the proof: the step's log shows that all five hosts are blocked.
+
+### 193. On failure: a trace and a screenshot of each failing test, and one log file per server
+- **AI suggested:** `trace: 'on-first-retry'`, the setting from the template.
+- **I decided:** `trace: 'retain-on-failure'` and `screenshot: 'only-on-failure'`. Each webServer command writes its output to `e2e-logs/<server>.log`. The `ui` job uploads the report, `test-results/` and `e2e-logs/` even when the tests fail.
+- **Why:** `on-first-retry` keeps a trace only after a retry, so the first failure, the one to read, would have none. `webServer` can send its output to `pipe` or `ignore` only (no file option), so each command redirects its own output.
+- **Research:** the `stdout` and `stderr` options in `node_modules/playwright/types/test.d.ts` (`'pipe' | 'ignore'`). The upload paths match the folders the config writes to.
+
+### 194. Chromium only: the browser tests run in the one browser CI installs
+- **AI suggested:** keep the Firefox and WebKit projects from the template.
+- **I decided:** only the `chromium` project (Desktop Chrome). The Firefox and WebKit projects are removed.
+- **Why:** CI runs `npx playwright install --with-deps chromium`, so the other two browsers would not be there on the runner. The template's two projects would fail in CI. Adding one later means one entry in `projects`, plus its install in the `ui` job.
+- **Research:** the install line in `.github/workflows/ci.yaml`; the browsers installed on the owner's machine (Chromium, Firefox and WebKit, from the template) are a local extra.
+
+### 195. The ui job installs npm packages without their install scripts
+- **AI suggested:** keep the default `npm ci`, so each package's install script runs.
+- **I decided:** `npm ci --ignore-scripts` in the `ui` job. If a package later needs its install script, the job fails, and that package is named and allowed one at a time (`npm rebuild <package>`), not by turning the flag off.
+- **Why:** an install script runs arbitrary code from a package on the runner, and the job needs no such script. It is the same rule as `uv --no-build` (entry 186): the job takes only the parts it needs and runs no build step from source. Sonar flagged it as a security hotspot.
+- **Research:** a clean copy of `services/` (no `node_modules`, `.venv`, `.env*` or `registry.db`): `npm ci --ignore-scripts`, `npm run build` and `npx --no-install playwright test` all passed. The build log shows no warning about a skipped script.
+
+### 196. npx runs only the locked Playwright in node_modules, never a download
+- **AI suggested:** plain `npx playwright install`.
+- **I decided:** `npx --no-install playwright install --with-deps chromium`. It is the only `npx` in `ci.yaml`.
+- **Why:** without the flag, `npx` downloads the named package when it is not installed locally, and the version then comes from the registry instead of `package-lock.json`. With the flag, a missing install is an error, and the only `playwright` that runs is the one from the lockfile (`@playwright/test` ^1.65.1, pinned by the lock).
+- **Research:** the clean copy ran `npx --no-install playwright test` with the locked package; the CI step is the same command with `install`.
+
+### 197. Simpler patterns for the browser tests: no nested quantifiers, no leading `.*`, no nested template literals
+- **AI suggested:** keep `/Water for\s+(\d+ h\s*)?\d+ min/` and `/.*\.setup\.ts/`, as written.
+- **I decided:** `/Water for (?:\d+ h )?\d+ min/` (one literal space between the parts), `testMatch: /\.setup\.ts$/` (anchored at the end of the path), and the log path built in a separate `logFile()` helper, so `logTo()` has no template inside a template.
+- **Why:** the Sonar finding is about overlapping or nested quantifiers and a leading `.*`, which can backtrack on long input. The page's text has one space between the parts (`recommendation.tsx` writes `{" "}` and `{i > 0 ? " " : null}`), so the single-space pattern matches the same text. The seven sample strings in the check (`25 min`, `2 h 15 min`, `10 h 5 min`, `No irrigation today`, `min` alone, `2 h min`, `15 mins`) give the same result for old and new, and both browser runs pass with the new pattern.
+- **Research:** the two local runs and the clean-copy run use the new pattern; the setup project still runs first (`[setup]` in the output).
+
+### 198. bash over Ansible or cloud-init for the EC2 setup
+- **AI suggested:** an Ansible playbook, or cloud-init on the instance.
+- **I decided:** one bash script, `deploy/deploy.sh`, that CI runs over SSH on every deploy.
+- **Why:** one language and one file for the whole stack, and no extra tool on the instance or in CI. cloud-init runs once per instance, but the deploy runs for every commit. Ansible would add a tool and an inventory for four services.
+- **Research:** the old `deploy-registry.yaml` already ran bash over SSH; `deploy.sh` replaces its inline script.
+
+### 199. Release folders with an atomic symlink; no automatic rollback; three releases kept
+- **AI suggested:** roll back automatically when a health check fails.
+- **I decided:** each commit builds into `releases/<sha>`. `current` moves only after the build completes (a temporary link, then `mv -T`). A failed health check makes the job red and stays red. To go back, re-run an older green deploy. The newest three releases and `current` are kept.
+- **Why:** p3.md asks for the re-run. An automatic rollback would start an older build on a database that newer migrations may already have changed, and the red deploy would disappear from the Actions log. A finished release is reused, so going back is fast.
+- **Research:** `prune_releases` ran against fake folders in the scratchpad: the newest three plus `current` kept, an unfinished build removed.
+
+### 200. The script comes from the commit being deployed
+- **AI suggested:** `git pull` in a checkout on the instance, then run its `deploy/deploy.sh` (the old workflow did `git reset --hard`).
+- **I decided:** the CI bootstrap fetches the commit into a bare cache clone (`/opt/agropilot/repo`), reads `deploy/deploy.sh` from that commit with `git show`, and runs it. The script then extracts that commit into its release folder.
+- **Why:** a checkout on disk changes when `main` moves, so an old green run would run the new script. With `git show`, a re-run runs the script of the commit it deploys.
+- **Research:** `envs` in `appleboy/ssh-action` sends the values as `export NAME=value` lines in the script (the default `envs_format`), so the passwords never reach a command line.
+
+### 201. One deploy at a time, a lock, and a disk check first
+- **I decided:** CI `concurrency: production` with `cancel-in-progress: false`: a second deploy waits and is not cancelled. The script takes `flock -n` on `/var/lock/agropilot-deploy.lock`. It refuses to start below 2 GB free.
+- **Why:** two deploys at once would both migrate and move `current`. A full disk stops `npm ci` or `pg_dump` halfway.
+- **Research:** the 2 GB figure is my estimate (a `.venv` per service, plus `node_modules` and `.next`). Check it on the first deploy.
+
+### 202. shellcheck runs in CI; the required check does not wait for deploy
+- **AI suggested:** add the deploy job to `ci-ok`.
+- **I decided:** `shellcheck deploy/*.sh` is its own job, and `ci-ok` needs it. `deploy` is not in `ci-ok`: it runs only on `main`, so on a pull request it is skipped and the required check would need special handling.
+- **Why:** a deploy is a side effect, not a check of the code. Its run belongs to the push that caused it.
+
+### 203. PostgreSQL in Docker: pinned to major 16, a random superuser, and a wait for the real server
+- **AI suggested:** `postgres:latest`, and a `pg_isready` check right after `docker run`.
+- **I decided:** `postgres:16`, the major of the local server (psql 16.15). CI's test service is `postgres:16.4`, the same major. The superuser password is `openssl rand -hex 32`, written once to `/opt/agropilot/shared/pg-superuser` (600, root), never in GitHub. The data lives at `/var/lib/postgresql/data` (16; 18 and later use `/var/lib/postgresql`). The port is bound to `127.0.0.1:5432` only, with `--restart unless-stopped` and a `pg_isready` healthcheck.
+- **Why:** `latest` could move to a new major and fail on the old data. On the first start, initdb runs a temporary server that answers `pg_isready` and the socket, and then the server restarts. The deploy waits for a TCP login as the superuser, and only then creates the roles.
+- **Research:** a throwaway PostgreSQL 16 cluster in the scratchpad: TCP login, the roles, `setup_db.py` run twice. The container's initdb behaviour is from the image's documentation and was not run here (no Docker on this machine). The first deploy on the new instance is that check.
+
+### 204. Role passwords are set on every run, and only safe characters are allowed
+- **I decided:** each deploy runs `ALTER ROLE ... PASSWORD` for `registry_owner` and `registry_app` from the GitHub secrets. A secret must match `[A-Za-z0-9._~-]`, or the script refuses it.
+- **Why:** a rotated secret takes effect on the next run, and nothing drifts. The character rule removes the need for URL-encoding and SQL quoting code. Passwords go to `psql` over stdin, or into the environment, never onto a command line.
+
+### 205. A backup before every migration, seven kept
+- **I decided:** `pg_dump -Fc` of `registry` into `/opt/agropilot/backups` (600) before `setup_db.py`, only when the database exists. The newest seven are kept. The backups stay on the instance's disk (backlog: S3).
+- **Why:** a migration is the one step that can damage data. The first deploy has nothing to save, and the log says so.
+
+### 206. The seed is written once; `deploy_meta` marks it
+- **AI suggested:** keep `setup_db.py` as it was, which writes the seed rows on every run.
+- **I decided:** `migrations/002_deploy_meta.sql` creates `deploy_meta`. `setup_db.py` writes the seed rows only when no `seeded` row exists, then writes that row. `seed_registry.sh` writes the row too. A test removes a plot on purpose and checks that a second setup run does not bring it back.
+- **Why:** the old seed re-inserts its rows by id on every run (`ON CONFLICT DO NOTHING`), so a plot the owner deleted would come back on the next deploy. The migration is additive, so the old code still runs on the new schema during the switch.
+- **Research:** `tests/test_setup_db.py`. Both backends passed: SQLite and PostgreSQL (238 tests each; the PostgreSQL run used a throwaway cluster in the scratchpad).
+
+### 207. One user and sandboxed units; Python and Node outside any home folder
+- **AI suggested:** run the services as `ubuntu` from `/home/ubuntu`, as the old manual setup did.
+- **I decided:** user `agropilot` (no login, no home, no sudo). Units `agropilot-registry`, `-weather`, `-planner` and `-frontend`, with the prefix so they never clash with the old `registry.service`, which the script removes. Hardening: `NoNewPrivileges`, `PrivateTmp`, `PrivateDevices`, `ProtectSystem=strict`, `ProtectHome`, `ProtectKernelTunables`, `ProtectKernelModules`, `RestrictSUIDSGID`. uv's Python lives in `/opt/agropilot/python` and Node in `/opt/agropilot/node`. The units run those binaries directly, never uv or npm. Next.js writes its cache under `.next/cache`, which the deploy links to `/var/cache/agropilot-frontend` (systemd `CacheDirectory`).
+- **Why:** `ProtectHome` would hide a Python or Node under a home folder. The release is read-only at run time, so the one writable folder is named and nothing else is.
+- **Research:** `systemd-analyze verify` on the four units. The binary paths do not exist on this machine, so only the syntax was checked. The deploy prints the exposure score of each unit; the first deploy's numbers are the record.
+
+### 208. The bucket name and account id are constants in the script; the SSH host key is not pinned
+- **Superseded by entry 210** (the three values are repository variables now).
+- **I decided (then):** the bucket name, region and the 12-digit account id are constants in `deploy/deploy.sh`, because the spec sets them and the script writes them. They are identifiers, not keys: the instance role gives the access, and no key is written. If the repository is public, they are visible; move them to repository variables if you prefer.
+- **Not decided:** the `fingerprint` input of `appleboy/ssh-action` (it pins the host key) stays unset, as in the old workflow. It needs the instance's host key fingerprint as a secret, which the spec does not list. Backlog.
+
+### 209. The clean-machine proof is not run yet
+- **AI suggested:** run the whole deploy on a new EC2 instance with nothing installed.
+- **I decided:** not run in this change. It needs the instance and the production secrets; this change was checked on the local machine only.
+- **Why:** the spec asks for it before the deploy counts as done. The first deploy on a new instance is the test of the first-run log, the Docker install and the health checks.
+
+### 210. The bucket name, region and owner account are repository variables, not constants in the script
+- **AI suggested:** keep them as constants in `deploy/deploy.sh` (entry 208).
+- **I decided:** `AWS_S3_BUCKET`, `AWS_REGION` and `AWS_S3_BUCKET_OWNER` are GitHub repository variables (`vars.*`). The deploy job passes them to the instance with the same `envs` list as the secrets. `deploy.sh` stops at once, naming every variable that is missing, and it checks that the owner is 12 digits.
+- **Why:** configuration belongs outside the code. The repository is public, so constants in the script are visible to anyone. These values are not secrets: they identify the bucket, and the instance role gives the access. As variables, a new bucket needs no commit.
+- **Research:** `services/registry-service/config.py` treats an owner id that is not 12 digits as missing, so a typo would show only at upload time; the early check catches it on the deploy instead.
+
+### 211. SonarCloud on PR 13: 22 open findings in the deploy code, and the fixes
+- **Found:** S6506 (2): the uv download's `curl` calls did not restrict the protocol, so a redirect could leave HTTPS. S7679 (20): `deploy.sh` used positional parameters directly inside functions.
+- **I decided:** all four download `curl` calls (uv and its checksum, Node and its checksums) get `--proto '=https' --tlsv1.2`. Every function assigns its positional parameters to `local` variables first and uses only those. No behaviour change, and the checks stay: the SHA256 comparison is the second layer.
+- **Why:** `--proto '=https'` also governs redirects. Tested with curl 8.5 against a local HTTPS server that answers 302 to plain http: without the flag the plain-http payload was downloaded; with it, curl refused the redirect. Without this, a redirect could swap the uv or Node tarball on the wire. The health-check `curl` to `http://127.0.0.1` keeps plain http: it is not a download, and the flag would break it.
+- **Not run:** shellcheck (the owner runs it locally).

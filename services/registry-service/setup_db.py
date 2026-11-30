@@ -3,11 +3,13 @@
 Run from services/registry-service (DATABASE_URL and DATABASE_OWNER_URL come from .env or the environment):
     uv run python setup_db.py
 
-Nothing is deleted or overwritten. Missing tables are created, missing seed rows are inserted,
-and everything happens in one transaction: if anything fails, nothing is saved.
+Nothing is deleted or overwritten. Missing tables are created. The seed rows are written only once: the
+'seeded' row in deploy_meta says they were written, so a row removed on purpose stays removed.
+Everything happens in one transaction: if anything fails, nothing is saved.
 """
 
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import (
@@ -24,6 +26,7 @@ from sqlalchemy import (
     event,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Connection, Engine
@@ -136,15 +139,15 @@ def apply_migrations(conn: Connection) -> None:
 
 
 def grant_app_access(conn: Connection) -> None:
-    # PostgreSQL only: SQLite has no GRANT. Tables created later get the privileges by default;
-    # plot_photos is granted explicitly for databases that already exist.
+    # PostgreSQL only: SQLite has no GRANT. Every table that exists now (the tables are created just before this
+    # runs, so default privileges alone would miss them) and every table created later get the same privileges.
     if conn.dialect.name != "postgresql":
         return
     conn.exec_driver_sql(
         "ALTER DEFAULT PRIVILEGES FOR ROLE registry_owner IN SCHEMA public "
         "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO registry_app"
     )
-    conn.exec_driver_sql("GRANT SELECT, INSERT, UPDATE, DELETE ON plot_photos TO registry_app")
+    conn.exec_driver_sql("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO registry_app")
 
 
 def make_engine(url: str) -> Engine:
@@ -168,16 +171,30 @@ def _insert_missing(conn: Connection, table: Table, rows: list[dict]) -> None:
     conn.execute(insert(table).on_conflict_do_nothing(index_elements=["id"]), rows)
 
 
+def is_seeded(conn: Connection) -> bool:
+    # The 'seeded' row is written by mark_seeded below, and by seed_registry.sh for the SQLite file.
+    return conn.execute(text("SELECT 1 FROM deploy_meta WHERE key = 'seeded'")).first() is not None
+
+
+def mark_seeded(conn: Connection) -> None:
+    conn.execute(
+        text("INSERT INTO deploy_meta (key, value) VALUES ('seeded', :at)"),
+        {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
+    )
+
+
 def run_setup(url: str) -> dict[str, int]:
-    """Create missing tables and insert missing seed rows in one transaction. Returns row counts."""
+    """Create missing tables and migrations; seed rows only on the first run. Returns row counts."""
     engine = make_engine(url)
     try:
         with engine.begin() as conn:
             metadata.create_all(conn, checkfirst=True)
             apply_migrations(conn)
             grant_app_access(conn)
-            for name, rows in SEED_ROWS.items():
-                _insert_missing(conn, metadata.tables[name], rows)
+            if not is_seeded(conn):
+                for name, rows in SEED_ROWS.items():
+                    _insert_missing(conn, metadata.tables[name], rows)
+                mark_seeded(conn)
             return {
                 name: conn.execute(select(func.count()).select_from(table)).scalar_one()
                 for name, table in metadata.tables.items()

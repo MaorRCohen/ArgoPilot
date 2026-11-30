@@ -297,3 +297,17 @@ def test_a_validation_failure_is_logged_with_which_check_failed(fake, waits, cap
         with pytest.raises(ProviderError):
             fetch(fake)
     assert "daily_units.rain_sum" in caplog.text
+
+
+# ---- a wait that runs longer than planned leaves the attempt no time: the attempt is not sent
+
+
+def test_a_wait_that_overruns_leaves_no_time_for_another_attempt(fake, clock, monkeypatch):
+    async def overrun(seconds: float) -> None:
+        clock.shift(seconds + 3.5)  # the wait takes 3.5 s longer than asked: 0.5 s of the budget is left
+
+    monkeypatch.setattr(provider, "sleep", overrun)
+    fake.default = httpx.Response(500)
+    with pytest.raises(ProviderError):
+        fetch(fake)
+    assert fake.calls == 1  # the retry was never sent

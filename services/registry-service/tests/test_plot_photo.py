@@ -170,6 +170,7 @@ def test_upload_of_exactly_5_mb_is_accepted(client, s3, bucket):
     response = upload(client, data, "image/jpeg")
 
     assert response.status_code == 201
+    assert response.json() == {"plot_id": NORTH_BLOCK_ID, "key": KEY, "content_type": "image/jpeg"}
 
 
 # --- POST: 422 checks, all before any S3 call ------------------------------------------------
@@ -413,8 +414,8 @@ def test_deleting_the_plot_deletes_its_photo_row(client, s3, bucket):
     assert photo_rows() == []
 
 
-def test_startup_logs_an_error_when_plot_photos_is_missing(backend, caplog):
-    with db.engine.begin() as conn:
+def test_startup_logs_an_error_when_plot_photos_is_missing(backend, owner_engine, caplog):
+    with owner_engine.begin() as conn:  # the owner drops it: the app role may not change tables
         conn.execute(text("DROP TABLE plot_photos"))
 
     with caplog.at_level(logging.ERROR):
@@ -475,4 +476,4 @@ def test_grants_are_sent_only_to_postgresql():
     assert sqlite_conn.sent == []
     assert len(postgres_conn.sent) == 2
     assert "ALTER DEFAULT PRIVILEGES FOR ROLE registry_owner" in postgres_conn.sent[0]
-    assert "ON plot_photos TO registry_app" in postgres_conn.sent[1]
+    assert "ON ALL TABLES IN SCHEMA public TO registry_app" in postgres_conn.sent[1]

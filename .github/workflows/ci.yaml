@@ -1,0 +1,306 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the older run of the same pull request. Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.service }}, ${{ matrix.database }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: registry-service
+            database: sqlite
+          - service: registry-service
+            database: postgres
+          - service: weather-service
+            database: none
+          - service: planner-service
+            database: none
+
+    # Started for every entry, used by the postgres entry only. CI-only throwaway credentials.
+    services:
+      postgres:
+        image: postgres:16.4
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql+psycopg://registry_owner:owner@127.0.0.1:5432/registry_test' || '' }}
+      TEST_APP_DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql+psycopg://registry_app:app@127.0.0.1:5432/registry_test' || '' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/${{ matrix.service }}/uv.lock
+
+      - name: Install dependencies
+        working-directory: services/${{ matrix.service }}
+        run: uv sync --locked --no-build
+
+      - name: Create PostgreSQL roles and the test database
+        if: matrix.database == 'postgres'
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE registry_owner LOGIN CREATEDB PASSWORD 'owner';
+          CREATE ROLE registry_app LOGIN PASSWORD 'app';
+          CREATE DATABASE registry_test OWNER registry_owner;
+          SQL
+
+      - name: Run tests in parallel with coverage
+        working-directory: services/${{ matrix.service }}
+        run: uv run --locked --no-build pytest -n auto --cov --cov-report=term --cov-report=html
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.service }}-${{ matrix.database }}
+          path: services/${{ matrix.service }}/htmlcov/
+
+  # Fails only on critical findings (tools/audit-gate). The uv JSON schema is preview, so uv is pinned.
+  audit:
+    name: audit (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: services/registry-service
+            ecosystem: uv
+          - target: services/weather-service
+            ecosystem: uv
+          - target: services/planner-service
+            ecosystem: uv
+          - target: tools/audit-gate
+            ecosystem: uv
+          - target: services/frontend
+            ecosystem: npm
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: "0.13.6"
+
+      - name: Gate self-test (fixtures, offline)
+        if: matrix.target == 'tools/audit-gate'
+        working-directory: tools/audit-gate
+        run: uv run --locked --no-build pytest
+
+      - name: Audit uv lockfile and gate
+        if: matrix.ecosystem == 'uv'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          uv_exit=0
+          (cd "${{ matrix.target }}" && uv audit --locked --preview-features audit-command,json-output --output-format json) > "$RUNNER_TEMP/report.json" || uv_exit=$?
+          (cd tools/audit-gate && uv run --locked --no-build python audit_gate.py --format uv --tool-exit-code "$uv_exit") < "$RUNNER_TEMP/report.json"
+
+      - name: Set up Node (version from .nvmrc)
+        if: matrix.ecosystem == 'npm'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: services/frontend/.nvmrc
+          package-manager-cache: false
+
+      - name: Audit npm lockfile and gate
+        if: matrix.ecosystem == 'npm'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          npm_exit=0
+          (cd services/frontend && npm audit --json --package-lock-only --audit-level=critical) > "$RUNNER_TEMP/report.json" || npm_exit=$?
+          (cd tools/audit-gate && uv run --locked --no-build python audit_gate.py --format npm --tool-exit-code "$npm_exit") < "$RUNNER_TEMP/report.json"
+
+  # The grower's path in a real browser (services/frontend/tests). The four services run for real; only Open-Meteo is a
+  # stub (weather-service/tests/open_meteo_stub.py). The hosts below are blocked, so a call that gets out fails the job.
+  ui:
+    name: ui (playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            services/registry-service/uv.lock
+            services/weather-service/uv.lock
+            services/planner-service/uv.lock
+
+      - name: Set up Node (version from .nvmrc)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: services/frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: services/frontend/package-lock.json
+
+      - name: Install Python dependencies of the services under test
+        run: |
+          for service in registry-service weather-service planner-service; do
+            (cd "services/$service" && uv sync --locked --no-build)
+          done
+
+      - name: Install frontend dependencies
+        working-directory: services/frontend
+        run: npm ci --ignore-scripts
+
+      - name: Install Chromium and its system libraries
+        working-directory: services/frontend
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: Block Open-Meteo and AWS, then prove they are unreachable
+        run: |
+          for host in api.open-meteo.com s3.amazonaws.com s3.us-east-1.amazonaws.com \
+            maor-agropilot-photos.s3.amazonaws.com sts.amazonaws.com; do
+            echo "0.0.0.0 $host" | sudo tee -a /etc/hosts > /dev/null
+          done
+          for host in api.open-meteo.com s3.amazonaws.com s3.us-east-1.amazonaws.com \
+            maor-agropilot-photos.s3.amazonaws.com sts.amazonaws.com; do
+            if curl --silent --max-time 5 "https://$host/" > /dev/null; then
+              echo "::error::$host answered: the block failed" >&2
+              exit 1
+            fi
+          done
+          echo "All five hosts are blocked."
+
+      - name: Run the browser tests
+        working-directory: services/frontend
+        env:
+          AWS_ACCESS_KEY_ID: ""
+          AWS_SECRET_ACCESS_KEY: ""
+        run: npm run test:e2e
+
+      - name: Upload Playwright report and traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            services/frontend/playwright-report/
+            services/frontend/test-results/
+
+      - name: Upload server logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-server-logs
+          path: services/frontend/e2e-logs/
+
+  # The deploy scripts (deploy/*.sh). shellcheck is preinstalled on the Ubuntu runner.
+  shellcheck:
+    name: shellcheck (deploy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint deploy/*.sh
+        run: shellcheck deploy/*.sh
+
+  # Runs on EC2 only for a push to main, after every check above passed. The "production" group queues a second
+  # deploy instead of cancelling the first. The bootstrap fetches this commit and runs deploy/deploy.sh from it.
+  deploy:
+    name: deploy (production)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, audit, ui, shellcheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          PG_OWNER_PASSWORD: ${{ secrets.PG_OWNER_PASSWORD }}
+          PG_APP_PASSWORD: ${{ secrets.PG_APP_PASSWORD }}
+          DEPLOY_SHA: ${{ github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_S3_BUCKET_OWNER: ${{ vars.AWS_S3_BUCKET_OWNER }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          # Exported into the script (not put on a command line). The first deploy also installs Docker and Node.
+          envs: PG_OWNER_PASSWORD,PG_APP_PASSWORD,DEPLOY_SHA,REPO_URL,AWS_S3_BUCKET,AWS_REGION,AWS_S3_BUCKET_OWNER
+          command_timeout: 25m
+          script_stop: true
+          script: |
+            set -euo pipefail
+            # Bootstrap, kept small: git, then this commit into the cache clone. The script that runs is the one
+            # in this commit, so re-running an old green deploy runs that commit's script too.
+            if ! command -v git >/dev/null 2>&1; then
+              sudo apt-get update -q
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
+            fi
+            sudo mkdir -p /opt/agropilot
+            if [ ! -d /opt/agropilot/repo ]; then sudo git init -q --bare /opt/agropilot/repo; fi
+            sudo git --git-dir=/opt/agropilot/repo fetch -q --depth=1 "$REPO_URL" "$DEPLOY_SHA"
+            script=$(mktemp)
+            trap 'rm -f "$script"' EXIT
+            sudo git --git-dir=/opt/agropilot/repo show "$DEPLOY_SHA:deploy/deploy.sh" > "$script"
+            sudo --preserve-env=PG_OWNER_PASSWORD,PG_APP_PASSWORD,AWS_S3_BUCKET,AWS_REGION,AWS_S3_BUCKET_OWNER bash "$script" "$DEPLOY_SHA"
+
+  # The single required check. A skipped job counts as success for GitHub, so this job runs always() and
+  # reads every result itself: it passes only if each job it needs succeeded. It does not need deploy.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [test, audit, ui, shellcheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TEST_RESULT: ${{ needs.test.result }}
+      AUDIT_RESULT: ${{ needs.audit.result }}
+      UI_RESULT: ${{ needs.ui.result }}
+      SHELLCHECK_RESULT: ${{ needs.shellcheck.result }}
+    steps:
+      - name: Every needed job must succeed
+        run: |
+          if [ "$TEST_RESULT" = "success" ] && [ "$AUDIT_RESULT" = "success" ] && [ "$UI_RESULT" = "success" ] && [ "$SHELLCHECK_RESULT" = "success" ]; then
+            echo "all jobs passed"
+          else
+            echo "test: $TEST_RESULT, audit: $AUDIT_RESULT, ui: $UI_RESULT, shellcheck: $SHELLCHECK_RESULT"
+            exit 1
+          fi

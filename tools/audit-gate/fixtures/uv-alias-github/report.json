@@ -1,0 +1,18 @@
+{
+  "schema": {"version": "preview"},
+  "summary": {"audited_packages": 1, "vulnerabilities": 1, "adverse_statuses": 0},
+  "vulnerabilities": [
+    {
+      "dependency": {"name": "synth-gh", "version": "6.0.0"},
+      "id": "PYSEC-2099-0002",
+      "display_id": "PYSEC-2099-0002",
+      "aliases": ["GHSA-synt-ghub-0001"],
+      "summary": null,
+      "description": "Fixture only. The PYSEC record has no severity; its alias is reached through OSV (down), so GitHub decides.",
+      "link": "https://example.invalid/PYSEC-synt-gh-0001",
+      "fix_versions": ["6.0.1"],
+      "published": "2026-01-01T00:00:00Z",
+      "modified": "2026-01-01T00:00:00Z"
+    }
+  ]
+}

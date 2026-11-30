@@ -7,6 +7,9 @@
 - If you suggest something non-obvious, say so: I log decisions in docs/judgment-log.md.
 - Node/npm: always use the WSL nvm Node (export PATH=/home/maorc/.nvm/versions/node/v26.13.1/bin:$PATH); never the Windows npm under /mnt/c.
 - Settings live only in each service's `config.py` (pydantic-settings). Never read or create a `.env` file.
+- Deploy runs only through CI (the `deploy` job). Never run `deploy/deploy.sh` by hand on the instance.
+- Migrations are additive only: old code must run on the newer schema. Never drop, rename or change a column.
+- Never delete Docker volumes (`agropilot-pgdata`): no `docker volume prune`, no `down -v`.
 
 ## P1 Registry API
 Spec: https://github.com/alonitac/OzVeruach26/blob/main/tasks/p1_registry_api.md

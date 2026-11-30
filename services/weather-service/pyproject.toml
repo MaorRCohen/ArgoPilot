@@ -17,9 +17,21 @@ package = false
 pythonpath = ["."]
 testpaths = ["tests"]
 
+[tool.coverage.run]
+branch = true
+source = ["."]
+omit = ["tests/*"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 100
+
 [dependency-groups]
 dev = [
     "httpx2>=2.16.2",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-randomly>=5.1.0",
+    "pytest-xdist>=3.8.0",
     "time-machine>=3.6.0",
 ]

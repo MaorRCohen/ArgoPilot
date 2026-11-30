@@ -41,3 +41,13 @@ def test_bad_value_is_refused_by_name_without_printing_it(monkeypatch, tmp_path,
     with pytest.raises(config.SettingsError, match=name) as info:
         load(tmp_path)
     assert f"'{value}'" not in str(info.value)
+
+
+def test_get_settings_reads_the_environment_once_and_keeps_the_result(monkeypatch):
+    monkeypatch.setattr(config, "_settings", None)
+    monkeypatch.setenv("REGISTRY_URL", "http://registry.test")
+    monkeypatch.setenv("WEATHER_URL", "http://weather.test")
+    first = config.get_settings()
+    assert str(first.registry_url).startswith("http://registry.test")
+    monkeypatch.setenv("REGISTRY_URL", "http://elsewhere.test")
+    assert config.get_settings() is first  # read on first use, then kept

@@ -54,16 +54,39 @@ def total_rows(path: Path) -> int:
     return sum(len(rows) for _columns, rows in snapshot(path).values())
 
 
-def test_empty_database_gets_six_tables_and_fifteen_rows(tmp_path):
+def test_empty_database_gets_seven_tables_and_fifteen_rows(tmp_path):
     db = tmp_path / "empty.db"
 
     result = run_cli(tmp_path, f"sqlite:///{db}")
 
     assert result.returncode == 0, result.stderr
-    # plot_photos comes from migrations/001_plot_photos.sql and holds no seed rows.
-    assert table_names(db) == sorted([*TABLES, "plot_photos"])
+    # plot_photos (migrations/001) and deploy_meta (migrations/002) hold no seed rows, only the 'seeded' marker.
+    assert table_names(db) == sorted([*TABLES, "plot_photos", "deploy_meta"])
     assert total_rows(db) == 15
     assert "total: 15" in result.stdout
+
+
+def test_first_run_marks_the_seed_rows_as_written(tmp_path):
+    db = tmp_path / "marked.db"
+
+    run_setup(f"sqlite:///{db}")
+
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT key FROM deploy_meta").fetchall() == [("seeded",)]
+
+
+def test_a_seed_row_removed_on_purpose_stays_removed(tmp_path):
+    db = tmp_path / "removed.db"
+    url = f"sqlite:///{db}"
+    run_setup(url)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("DELETE FROM plots WHERE name = 'Greenhouse'")  # nothing refers to this plot
+        conn.commit()
+
+    run_setup(url)
+
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM plots WHERE name = 'Greenhouse'").fetchone() == (0,)
 
 
 def test_running_twice_keeps_fifteen_rows(tmp_path):
