@@ -10,7 +10,7 @@ WorkingDirectory=/opt/agropilot/current/services/weather-service
 # Settings come from this file (deploy.sh writes it). config.py reads real environment variables first.
 EnvironmentFile=/opt/agropilot/shared/weather-service.env
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/agropilot/current/services/weather-service/.venv/bin/uvicorn main:app_does_not_exist --host 127.0.0.1 --port 8001
+ExecStart=/opt/agropilot/current/services/weather-service/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8001
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
