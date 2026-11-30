@@ -178,6 +178,12 @@ jobs:
         working-directory: services/frontend
         run: npm ci --ignore-scripts
 
+      # Builds with no backend URL set (as the deploy does), then serves with healthy backends: fails if a page
+      # reports a service down. A page frozen at build time would show it.
+      - name: Check the pages show live service status
+        working-directory: services/frontend
+        run: node scripts/check-live-status.mjs
+
       - name: Install Chromium and its system libraries
         working-directory: services/frontend
         run: npx --no-install playwright install --with-deps chromium

@@ -388,6 +388,18 @@ check_health() {
   done
 }
 
+# The health poll only shows that each service answers. This shows that the home page uses them: it must not
+# report a service down. React writes "registry<!-- --> <!-- -->down", so the comments are removed before matching.
+check_page() {
+  local html
+  html=$(curl -fsS --max-time 20 http://127.0.0.1:3000/) || die "the home page did not answer on 127.0.0.1:3000"
+  html=${html//<!-- -->/}
+  if grep -qE 'registry down|weather down|planner down' <<<"$html"; then
+    die "the home page reports a service down: deploy is red"
+  fi
+  log "home page reports no service down"
+}
+
 print_exposure() {
   local unit
   for unit in "${UNITS[@]}"; do
@@ -483,6 +495,7 @@ main() {
 
   step "Health"
   check_health
+  check_page
 
   step "Exposure (systemd-analyze security)"
   print_exposure
