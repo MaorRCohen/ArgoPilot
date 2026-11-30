@@ -271,7 +271,6 @@ jobs:
           # Exported into the script (not put on a command line). The first deploy also installs Docker and Node.
           envs: PG_OWNER_PASSWORD,PG_APP_PASSWORD,DEPLOY_SHA,REPO_URL,AWS_S3_BUCKET,AWS_REGION,AWS_S3_BUCKET_OWNER
           command_timeout: 25m
-          script_stop: true
           script: |
             set -euo pipefail
             # Bootstrap, kept small: git, then this commit into the cache clone. The script that runs is the one

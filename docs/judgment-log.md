@@ -1331,3 +1331,15 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `getJson` in `src/lib/http.ts` awaits `connection()` before its `try`, so no status or list is prerendered. `scripts/check-live-status.mjs` (CI ui job) builds with no backend URL set, serves the built app with healthy stand-in backends, and fails if a page reports a service down or does not show all three up. `deploy/deploy.sh` fetches `http://127.0.0.1:3000/` after the health poll and fails if the page says "registry down", "weather down" or "planner down", after removing React's `<!-- -->` comments.
 - **Why:** the deploy builds the frontend with no backend URL in the environment (the URLs live in the runtime env file). `getJson` then throws before any network call, and Next prerenders the status line as "down" into the static shell. The page is served with zero backend requests, so the health poll (which checks each service, not the page) passed. A prerender check on the manifest cannot tell this apart: with Cache Components every page keeps a static shell, so the manifest always lists `/`. The behavioral check fails on the old code (`/` shows all three down, zero backend requests) and passes with the fix. Closed backend URLs at build time do not freeze the page; only unset ones do, which is why the check builds with the URLs empty.
 - **Research:** Next.js `connection()` docs: it stops prerendering at that point, and with Cache Components the component that calls it must sit inside a `<Suspense>` boundary, which the status line and the page's data already do. Cache Components keep the static shell of every route, including its fallbacks, so the shell is always prerendered.
+
+### 213. Remove the unsupported `script_stop` input from the deploy step
+- **AI suggested:** remove `script_stop` from the `appleboy/ssh-action` deploy step in `.github/workflows/ci.yaml`.
+- **I decided:** remove `script_stop: true`.
+- **Why:** `appleboy/ssh-action` v1.2.5 has no `script_stop` input; the action only warns about it. Fail-fast does not depend on it: the remote script runs `set -euo pipefail`, and `deploy/deploy.sh` runs `set -Eeuo pipefail` with an ERR trap, so a failing command still stops the deploy.
+- **Research:** `appleboy/ssh-action` v1.2.5 `action.yml` (tag `v1.2.5`, raw file on GitHub): the input list has no `script_stop`.
+
+### 214. Rollback demo: break only the weather systemd ExecStart target
+- **AI suggested:** break only the weather systemd ExecStart target, not app code.
+- **I decided:** run the rollback demo by breaking only the weather systemd ExecStart target.
+- **Result:** CI green, deploy red (the health poll caught it). Re-ran the last green deploy (ci #12): site back up with no rebuild. Then reverted PR #15 on main, and the deploy went green.
+- **Why:** proves rollback works before a real incident.
