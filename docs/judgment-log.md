@@ -1343,3 +1343,9 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** run the rollback demo by breaking only the weather systemd ExecStart target.
 - **Result:** CI green, deploy red (the health poll caught it). Re-ran the last green deploy (ci #12): site back up with no rebuild. Then reverted PR #15 on main, and the deploy went green.
 - **Why:** proves rollback works before a real incident.
+
+### 215. moto next to the Stubber tests for the photo round-trips; no wrong-owner test
+- **AI suggested:** add moto next to the botocore Stubber tests: moto for full round-trips, Stubber for exact parameters and error cases.
+- **I decided:** `moto[s3]` (5.2.6) as a dev dependency only. A `moto_s3` fixture in `tests/conftest.py` runs `mock_aws`, creates the app's bucket in us-east-1 and sets the owner to moto's `DEFAULT_ACCOUNT_ID`. It uses the real `get_s3()`. `tests/test_plot_photo_moto.py` covers upload and download for PNG, JPEG and WEBP (bytes, type, nosniff), replace, and delete. The Stubber tests are unchanged. The wrong-owner case is skipped, because moto ignores `ExpectedBucketOwner`.
+- **Why:** Stubber cannot hold objects, so it cannot show what a download returns; moto keeps them in memory. LocalStack needs Docker and, per 2026 posts, an account or token (the posts disagree on its free tier). MinIO is a separate server to run, and its 2026 community distribution is reported to have changed. Not verified: whether MinIO checks bucket owners.
+- **Research:** `moto/s3` has no check of the expected-owner header on object calls. A probe with a wrong owner was accepted on put, get and head (scratchpad script, moto 5.2.6). WebSearch found no moto docs on the parameter. The tool comparisons are mostly vendor or SEO blogs. Result on SQLite: 243 passed, 4 skipped, branch coverage 100%. The PostgreSQL run was not done in this environment.

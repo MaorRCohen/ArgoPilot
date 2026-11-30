@@ -6,10 +6,14 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+import boto3
 import pytest
 import time_machine
 from fastapi.testclient import TestClient
+from moto import mock_aws
+from moto.core import DEFAULT_ACCOUNT_ID
 
+import config
 from config import SettingsError, load_settings
 
 # Read the real settings BEFORE the override below: the guard compares TEST_DATABASE_URL with the real
@@ -224,3 +228,19 @@ def assert_problem():
         assert response.json()["code"] == code
 
     return check
+
+
+MOTO_BUCKET = "registry-photos-test"
+
+
+@pytest.fixture
+def moto_s3(monkeypatch):
+    # moto's in-memory S3 for the whole test. The app's real get_s3() is used (no override). The owner is moto's
+    # default account id, so ExpectedBucketOwner is sent with a valid value. The network guard above stays on.
+    monkeypatch.setenv("AWS_S3_BUCKET", MOTO_BUCKET)
+    monkeypatch.setenv("AWS_S3_BUCKET_OWNER", DEFAULT_ACCOUNT_ID)
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setattr(config, "_settings", None)  # the next get_settings() reads these values
+    with mock_aws():
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket=MOTO_BUCKET)
+        yield
