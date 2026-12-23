@@ -34,7 +34,7 @@ jobs:
     # Started for every entry, used by the postgres entry only. CI-only throwaway credentials.
     services:
       postgres:
-        image: postgres:16.4
+        image: postgres:17
         env:
           POSTGRES_PASSWORD: postgres
         ports:
