@@ -1355,3 +1355,27 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** a separate PR from db-tests, lockfile-only bump.
 - **Why:** one topic per PR. The advisory was published after the last merge (2026-12-01 02:58 UTC; last merge 2026-11-30 18:42 +0200), so main was not failing when PR #18 merged.
 - **Research:** GitHub advisory GHSA-ghv9-86vm-4v8m (critical, published 2026-12-01). npm versions of cross-spawn: 7.0.6, 7.1.0, 7.1.1, 7.1.2, 8.0.0. `npm update` resolved 7.1.2, which is inside eslint's `^7.0.6`, so no override is needed. After the change the CI audit command reports 0 critical (one low `minimatch` finding remains, below the threshold). `npm ci && npm run build` passes.
+
+### 217. DB tests on SQLAlchemy Core, not ORM
+- **AI suggested:** ORM, as in the tutorial: a SQLAlchemy session fixture, models, and `create_all` / `drop_all` around each test.
+- **I decided:** keep Core. `tests/test_db.py` calls the `db.py` functions directly with a `Connection` from the existing conftest `backend` fixture: a fresh database per test (a temp copy on SQLite, a clone on PostgreSQL). The tables come from the migrations, not from per-test `create_all`.
+- **Why:** meets the exercise without rewriting working registry code (built in P1, extended in P2-P3). The schema is owned by `seed_registry.sh` and `setup_db.py`; a second schema built by the tests could drift from the real one.
+- **Research:** tutorial text (`tutorials/docker_containers.md`, section 2: a fresh, empty database per test, round trips, constraints, mixed-case list and filter queries).
+
+### 218. Name checks are exact (case-sensitive); the spec does not say otherwise
+- **AI suggested:** nothing: the test brief asks for mixed-case names, so the tests pin what the code does today.
+- **I decided:** `farm_name_taken` and `plot_name_taken` use exact matching, so `North block` and `north block` are different names. Code unchanged; the tests state this.
+- **Why:** the spec (`tasks/p1_registry_api.md`) says only that a plot name is unique inside one farm. Case-insensitive names would mean `lower(name)` in both checks. That is a product choice for Maor and Alon to confirm.
+- **Research:** `=` is case-sensitive on SQLite (default BINARY collation) and on PostgreSQL (deterministic collations). The `LIKE` case-sensitivity trap in the tutorial does not apply: no `LIKE` is used.
+
+### 219. ORDER BY tests use ids whose order does not depend on the collation
+- **AI suggested:** check `ORDER BY id` with mixed-case ids.
+- **I decided:** the ordering tests use ids that differ in their first letter (`Apple-plot`, `banana-plot`, `cherry-plot`). Lookups and filters still use mixed-case ids.
+- **Why:** SQLite sorts by byte value (uppercase before lowercase), so `Zeta` comes before `alpha`. A PostgreSQL database with a locale collation such as en_US.UTF-8 sorts case-insensitively at first, so `alpha` comes first. One expected order for both databases needs ids that sort the same way under both.
+- **Research:** SQLite docs, "Collating sequences" (BINARY default). PostgreSQL docs, "Collation Support". Not run on PostgreSQL in this session: its test URL is in `.env`, which this session does not read.
+
+### 220. CI Postgres 16.4 -> 17
+- **AI suggested:** keep 16 in CI, to match production.
+- **I decided:** `postgres:17` for the CI service container (`.github/workflows/ci.yaml`, one line changed), as the tutorial asks (`tutorials/docker_containers.md`, section 4).
+- **Why:** follows the exercise. Production `deploy/deploy.sh` stays on `postgres:16` for now; moving production is out of scope for this step. CI now tests on 17 while production runs 16: a known gap to close before a production upgrade.
+- **Research:** PostgreSQL 17 release notes (https://www.postgresql.org/docs/17/release-17.html): new builtin collation provider (not used by default; the postgres:17 image still initialises with en_US.utf8), other changes are performance/replication/JSON; a major upgrade needs dump/restore or pg_upgrade, so production stays on 16 until a separate upgrade.
