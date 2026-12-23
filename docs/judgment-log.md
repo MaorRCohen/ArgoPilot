@@ -1379,3 +1379,12 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `postgres:17` for the CI service container (`.github/workflows/ci.yaml`, one line changed), as the tutorial asks (`tutorials/docker_containers.md`, section 4).
 - **Why:** follows the exercise. Production `deploy/deploy.sh` stays on `postgres:16` for now; moving production is out of scope for this step. CI now tests on 17 while production runs 16: a known gap to close before a production upgrade.
 - **Research:** PostgreSQL 17 release notes (https://www.postgresql.org/docs/17/release-17.html): new builtin collation provider (not used by default; the postgres:17 image still initialises with en_US.utf8), other changes are performance/replication/JSON; a major upgrade needs dump/restore or pg_upgrade, so production stays on 16 until a separate upgrade.
+
+### 221. One Dockerfile per service
+- **AI suggested:** one shared Dockerfile with a build-arg, so all services use the same file.
+- **I decided:** one Dockerfile per service, all with the same structure (registry, weather, planner). Only the port and the name differ.
+- **Why:** this is what the exercise asks, and it is the simplest to explain. Each service has its own `uv.lock` and port, so a build-arg adds indirection for three small files.
+
+### 222. uv pinned to 0.13.6 in images
+- **I decided:** all three Dockerfiles install `uv==0.13.6`, the same version as CI and deploy.
+- **Why:** the tutorial says to pin the version. CI (`.github/workflows/ci.yaml`, setup-uv `0.13.6`) and `deploy/deploy.sh` (`UV_VERSION=0.13.6`) use it too, so the image, CI and deploy resolve `uv.lock` the same way.
