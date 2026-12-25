@@ -1388,3 +1388,8 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 ### 222. uv pinned to 0.13.6 in images
 - **I decided:** all three Dockerfiles install `uv==0.13.6`, the same version as CI and deploy.
 - **Why:** the tutorial says to pin the version. CI (`.github/workflows/ci.yaml`, setup-uv `0.13.6`) and `deploy/deploy.sh` (`UV_VERSION=0.13.6`) use it too, so the image, CI and deploy resolve `uv.lock` the same way.
+
+### 223. Frontend image on Node 26.13.1
+- **AI suggested:** `node:22-slim` for both stages, as in the tutorial.
+- **I decided:** `node:26.13.1-slim` for both stages.
+- **Why:** this is the version in `services/frontend/.nvmrc`, which CI (`node-version-file`) and the Playwright tests use. The image then runs the same Node as the tests.
