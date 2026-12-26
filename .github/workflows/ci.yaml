@@ -367,7 +367,8 @@ jobs:
     steps:
       - name: Every needed job must succeed
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$AUDIT_RESULT" = "success" ] && [ "$UI_RESULT" = "success" ] && [ "$SHELLCHECK_RESULT" = "success" ] && [ "$IMAGE_RESULT" = "success" ]; then
+          expected=success
+          if [ "$TEST_RESULT" = "$expected" ] && [ "$AUDIT_RESULT" = "$expected" ] && [ "$UI_RESULT" = "$expected" ] && [ "$SHELLCHECK_RESULT" = "$expected" ] && [ "$IMAGE_RESULT" = "$expected" ]; then
             echo "all jobs passed"
           else
             echo "test: $TEST_RESULT, audit: $AUDIT_RESULT, ui: $UI_RESULT, shellcheck: $SHELLCHECK_RESULT, image: $IMAGE_RESULT"
