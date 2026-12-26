@@ -226,6 +226,69 @@ jobs:
           name: e2e-server-logs
           path: services/frontend/e2e-logs/
 
+  # Builds the registry image, starts it with SQLite in one container and waits for /health. On a push to main the
+  # same image is pushed: it is built once, here, and tested before the push.
+  image:
+    name: image (registry-service)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # load: the image goes into the runner's Docker, so the next steps test this exact build.
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: services/registry-service
+          load: true
+          tags: maorrcohen/registry-service:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # One container, no volume, SQLite in /tmp. setup_db.py refuses to run without DATABASE_OWNER_URL, even for
+      # SQLite, so it gets the same file. Then uvicorn starts.
+      - name: Start the container and wait for /health
+        env:
+          IMAGE: maorrcohen/registry-service:${{ github.sha }}
+        run: |
+          docker run -d --name registry -p 8000:8000 \
+            -e DATABASE_URL=sqlite:////tmp/registry.db \
+            -e DATABASE_OWNER_URL=sqlite:////tmp/registry.db \
+            "$IMAGE" sh -c "python setup_db.py && exec uvicorn main:app --host 0.0.0.0 --port 8000"
+          for _ in $(seq 30); do
+            if curl -sf http://127.0.0.1:8000/health; then
+              echo
+              echo "registry-service answers on /health"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::/health did not answer within 30 seconds"
+          docker logs registry
+          exit 1
+
+      - name: Stop the container
+        if: always()
+        run: docker rm -f registry
+
+      - name: Log in to Docker Hub
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # docker push sends the image built and tested above. Nothing is built again here.
+      - name: Push the tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          IMAGE: maorrcohen/registry-service:${{ github.sha }}
+        run: docker push "$IMAGE"
+
   # The deploy scripts (deploy/*.sh). shellcheck is preinstalled on the Ubuntu runner.
   shellcheck:
     name: shellcheck (deploy)
@@ -292,7 +355,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [test, audit, ui, shellcheck]
+    needs: [test, audit, ui, shellcheck, image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -300,12 +363,14 @@ jobs:
       AUDIT_RESULT: ${{ needs.audit.result }}
       UI_RESULT: ${{ needs.ui.result }}
       SHELLCHECK_RESULT: ${{ needs.shellcheck.result }}
+      IMAGE_RESULT: ${{ needs.image.result }}
     steps:
       - name: Every needed job must succeed
         run: |
-          if [ "$TEST_RESULT" = "success" ] && [ "$AUDIT_RESULT" = "success" ] && [ "$UI_RESULT" = "success" ] && [ "$SHELLCHECK_RESULT" = "success" ]; then
+          expected=success
+          if [ "$TEST_RESULT" = "$expected" ] && [ "$AUDIT_RESULT" = "$expected" ] && [ "$UI_RESULT" = "$expected" ] && [ "$SHELLCHECK_RESULT" = "$expected" ] && [ "$IMAGE_RESULT" = "$expected" ]; then
             echo "all jobs passed"
           else
-            echo "test: $TEST_RESULT, audit: $AUDIT_RESULT, ui: $UI_RESULT, shellcheck: $SHELLCHECK_RESULT"
+            echo "test: $TEST_RESULT, audit: $AUDIT_RESULT, ui: $UI_RESULT, shellcheck: $SHELLCHECK_RESULT, image: $IMAGE_RESULT"
             exit 1
           fi

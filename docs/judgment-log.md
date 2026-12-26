@@ -1379,3 +1379,30 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `postgres:17` for the CI service container (`.github/workflows/ci.yaml`, one line changed), as the tutorial asks (`tutorials/docker_containers.md`, section 4).
 - **Why:** follows the exercise. Production `deploy/deploy.sh` stays on `postgres:16` for now; moving production is out of scope for this step. CI now tests on 17 while production runs 16: a known gap to close before a production upgrade.
 - **Research:** PostgreSQL 17 release notes (https://www.postgresql.org/docs/17/release-17.html): new builtin collation provider (not used by default; the postgres:17 image still initialises with en_US.utf8), other changes are performance/replication/JSON; a major upgrade needs dump/restore or pg_upgrade, so production stays on 16 until a separate upgrade.
+
+### 221. One Dockerfile per service
+- **AI suggested:** one shared Dockerfile with a build-arg, so all services use the same file.
+- **I decided:** one Dockerfile per service, all with the same structure (registry, weather, planner). Only the port and the name differ.
+- **Why:** this is what the exercise asks, and it is the simplest to explain. Each service has its own `uv.lock` and port, so a build-arg adds indirection for three small files.
+
+### 222. uv pinned to 0.13.6 in images
+- **I decided:** all three Dockerfiles install `uv==0.13.6`, the same version as CI and deploy.
+- **Why:** the tutorial says to pin the version. CI (`.github/workflows/ci.yaml`, setup-uv `0.13.6`) and `deploy/deploy.sh` (`UV_VERSION=0.13.6`) use it too, so the image, CI and deploy resolve `uv.lock` the same way.
+
+### 223. Frontend image on Node 26.13.1
+- **AI suggested:** `node:22-slim` for both stages, as in the tutorial.
+- **I decided:** `node:26.13.1-slim` for both stages.
+- **Why:** this is the version in `services/frontend/.nvmrc`, which CI (`node-version-file`) and the Playwright tests use. The image then runs the same Node as the tests.
+
+### 224. CI image check on SQLite in one container
+- **AI suggested:** SQLite, or a Postgres service container next to the registry.
+- **I decided:** SQLite. One container runs `setup_db.py`, then uvicorn. The job builds the image once, tests that same build, and pushes it on main with `docker push` (no second build). `image` is in `ci-ok`'s needs and checked by its script. `deploy` does not wait for `image`; I did not change that.
+- **Why:** the job checks that the image builds and starts. Postgres is already covered by the `test (registry-service, postgres)` matrix entry. `setup_db.py` refuses to run without `DATABASE_OWNER_URL`, even for SQLite, so the job sets it to the same SQLite file. The Python code is unchanged. No existing file is needed: SQLAlchemy creates `/tmp/registry.db`.
+- **Research:** checked `services/registry-service/config.py` (SQLite is an allowed backend) and `setup_db.py` (`main()` returns 1 without `DATABASE_OWNER_URL`). Locally: `setup_db.py` seeds 15 rows; `/health` answers 200; with a missing variable the wait loop fails after 30 s and prints the logs.
+- **Deploy (Maor's decision):** deploy stays independent of image: deploy.sh installs with uv, not from the image; a Docker Hub push failure must not block deploys. Revisit when deploy moves to images.
+
+### 225. Sonar Docker findings fixed, not accepted
+- **AI suggested:** fix only the `COPY . .` findings and accept the rest.
+- **I decided:** fix all of them: explicit COPY in every Dockerfile; `--only-binary :all:` for uv, `uv sync --no-build`, `npm ci --ignore-scripts`; the app runs as a non-root user (`app` 10001 for Python, the image's `node` user for the frontend); `ci.yaml` compares against one `expected=success` variable.
+- **Why:** real hardening, and cheap. Explicit COPY puts only the files the app reads into an image. No install scripts or source builds run in the build. An unprivileged user cannot change the app; the registry still writes its SQLite file to `/tmp`, which is writable.
+- **Research:** runtime reads checked by grep: `profiles.py` reads `crop_profiles.json`, `setup_db.py` reads `migrations/`. `next-env.d.ts` is not tracked, so it is not copied. All four images rebuilt. `/health` answered 200 for registry (CI command, uid 10001), planner (uid 10001), weather (uid 10001, needs `OPEN_METEO_BASE_URL`); frontend `GET /` 200 as uid 1000. `npm run build` passed. UI tests: 1 passed, 1 flaky (first attempt timed out on `h1#today`, passed on retry).
