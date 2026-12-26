@@ -1393,3 +1393,10 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **AI suggested:** `node:22-slim` for both stages, as in the tutorial.
 - **I decided:** `node:26.13.1-slim` for both stages.
 - **Why:** this is the version in `services/frontend/.nvmrc`, which CI (`node-version-file`) and the Playwright tests use. The image then runs the same Node as the tests.
+
+### 224. CI image check on SQLite in one container
+- **AI suggested:** SQLite, or a Postgres service container next to the registry.
+- **I decided:** SQLite. One container runs `setup_db.py`, then uvicorn. The job builds the image once, tests that same build, and pushes it on main with `docker push` (no second build). `image` is in `ci-ok`'s needs and checked by its script. `deploy` does not wait for `image`; I did not change that.
+- **Why:** the job checks that the image builds and starts. Postgres is already covered by the `test (registry-service, postgres)` matrix entry. `setup_db.py` refuses to run without `DATABASE_OWNER_URL`, even for SQLite, so the job sets it to the same SQLite file. The Python code is unchanged. No existing file is needed: SQLAlchemy creates `/tmp/registry.db`.
+- **Research:** checked `services/registry-service/config.py` (SQLite is an allowed backend) and `setup_db.py` (`main()` returns 1 without `DATABASE_OWNER_URL`). Locally: `setup_db.py` seeds 15 rows; `/health` answers 200; with a missing variable the wait loop fails after 30 s and prints the logs.
+- **Deploy (Maor's decision):** deploy stays independent of image: deploy.sh installs with uv, not from the image; a Docker Hub push failure must not block deploys. Revisit when deploy moves to images.
