@@ -11,13 +11,17 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/postgres/init-roles.sh:/docker-entrypoint-initdb.d/init-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U registry_owner -d registry"]
+      # Over TCP (127.0.0.1), not the socket: on the first start the image runs a temporary server with no TCP port,
+      # and a socket check would report healthy before init-roles.sh has run.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U registry_owner -d registry"]
       interval: 2s
       retries: 15
 
   registry:
-    image: ${DOCKERHUB_USER}/registry-service:v1
-    env_file: ./services/registry-service/.env
+    image: ${DOCKERHUB_USER}/registry-service:${IMAGE_TAG:-v1}
+    env_file:
+      - path: ./services/registry-service/.env
+        required: false
     environment:
       DATABASE_URL: postgresql+psycopg://registry_app:${REGISTRY_APP_PASSWORD}@db:5432/registry
       DATABASE_OWNER_URL: postgresql+psycopg://registry_owner:${POSTGRES_PASSWORD}@db:5432/registry
@@ -28,14 +32,18 @@ services:
         condition: service_healthy
 
   weather:
-    image: ${DOCKERHUB_USER}/weather-service:v1
-    env_file: ./services/weather-service/.env
+    image: ${DOCKERHUB_USER}/weather-service:${IMAGE_TAG:-v1}
+    env_file:
+      - path: ./services/weather-service/.env
+        required: false
     ports:
       - "127.0.0.1:8001:8001"
 
   planner:
-    image: ${DOCKERHUB_USER}/planner-service:v1
-    env_file: ./services/planner-service/.env
+    image: ${DOCKERHUB_USER}/planner-service:${IMAGE_TAG:-v1}
+    env_file:
+      - path: ./services/planner-service/.env
+        required: false
     environment:
       REGISTRY_URL: http://registry:8000
       WEATHER_URL: http://weather:8001
@@ -46,7 +54,7 @@ services:
       - weather
 
   frontend:
-    image: ${DOCKERHUB_USER}/frontend:v1
+    image: ${DOCKERHUB_USER}/frontend:${IMAGE_TAG:-v1}
     environment:
       REGISTRY_URL: http://registry:8000
       WEATHER_URL: http://weather:8001
@@ -60,5 +68,5 @@ services:
 
 volumes:
   pgdata:
-    # Same name as the production volume (deploy/deploy.sh, README). Without it compose would name it argopilot_pgdata.
-    name: agropilot-pgdata
+    # A fresh PostgreSQL 17 volume. The old one, agropilot-pgdata (PostgreSQL 16), is left untouched.
+    name: agropilot-pgdata17

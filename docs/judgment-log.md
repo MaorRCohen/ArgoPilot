@@ -1417,7 +1417,7 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **AI suggested:** no name for the volume, so compose names it from the folder (`argopilot_pgdata`).
 - **I decided:** the volume is named `agropilot-pgdata` (`name:` key in `compose.yaml`).
 - **Why:** the same name as the production volume (`deploy/deploy.sh`, `README.md`) and the one `CLAUDE.md` protects. Without `name:` compose would create a different, empty volume.
-- **Research:** `deploy/deploy.sh` (`PG_VOLUME=agropilot-pgdata`), `README.md` (volume `agropilot-pgdata`).
+- **Research:** `deploy/deploy.sh` (`PG_VOLUME=agropilot-pgdata`), `README.md` (volume `agropilot-pgdata`). **Superseded by 230** (`agropilot-pgdata17`).
 
 ### 228. Compose reads service settings from their `.env` files
 - **AI suggested:** no `env_file:`; every value under `environment:` in `compose.yaml`, because `CLAUDE.md` forbids creating service `.env` files.
@@ -1430,3 +1430,51 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `ports: "3000:3000"` (all interfaces) for the frontend only. registry, weather and planner stay on `127.0.0.1`.
 - **Why:** only the frontend faces users: growers open it from a phone. The services are reached only inside the compose network, where the frontend calls them by name.
 - **Research:** `services/frontend/src/lib/http.ts` is the only code that makes outgoing requests, and it runs only on the server (`import "server-only"` in each lib file that calls a service). No client component fetches, so `REGISTRY_URL`, `WEATHER_URL` and `PLANNER_URL` can be the internal names. The frontend Dockerfile sets `HOSTNAME=0.0.0.0`, so Next.js listens on all container interfaces. Risk: the frontend has no login (no middleware or auth code in `src/`), so anyone on the same network can open port 3000 and see the plans.
+
+### 230. Fresh PostgreSQL 17 volume
+- **AI suggested:** the same volume name as production (entry 227).
+- **I decided:** the compose volume is `agropilot-pgdata17`, a fresh PostgreSQL 17 volume. The old `agropilot-pgdata` (PostgreSQL 16) is left untouched.
+- **Why:** production moves to PostgreSQL 17 with a new volume, not an in-place upgrade. The 16 volume stays as the rollback. Entry 227's name is superseded.
+- **Research:** entry 220 (a major upgrade needs dump/restore or pg_upgrade); `deploy/deploy.sh` still uses `PG_VOLUME=agropilot-pgdata` on PostgreSQL 16, so the deploy is unchanged until the migration.
+
+### 231. IMAGE_TAG per commit
+- **AI suggested:** the tutorial's fixed `:v1` tag.
+- **I decided:** every image is `${DOCKERHUB_USER}/<service>:${IMAGE_TAG:-v1}`. CI sets `IMAGE_TAG` to the commit SHA, and on main pushes the four images under that tag. Without `IMAGE_TAG`, compose uses `v1`.
+- **Why:** each commit's images are tested and pushed under their own tag, so the stack check tests the exact images that go to Docker Hub. `v1` stays as the local default.
+- **Research:** local run: the temp `.env` had `IMAGE_TAG=verify`, and the stack ran the four images built in that run.
+
+### 232. HEALTHCHECK in every image; CI waits with `compose up --wait`
+- **AI suggested:** a bash loop that calls `/health` (the current CI job).
+- **I decided:** a HEALTHCHECK in all four Dockerfiles. CI waits with `docker compose up --wait`, so compose and CI use the same answer. The frontend checks `/favicon.ico`.
+- **Why:** the image says when it is ready, and the 30-second loop is gone. The frontend had no cheap route: both pages call the services. `/favicon.ico` is a 15 KB static file that calls no service, so no new route is needed. The Python checks use `urllib`, since the slim image has no curl.
+- **Research:** planner and weather `/health` call nothing; registry `/health` checks the farms table (503 without the schema). Local run: all services turned `healthy`.
+
+### 233. Stack check order: database, then tables, then the stack
+- **AI suggested:** none. The spec says `up --wait` for everything, then setup in the registry container.
+- **I decided:** `up --wait db`, then `docker compose run --rm registry python setup_db.py`, then `up --wait` for everything. This changes the spec's order.
+- **Why:** registry `/health` answers 503 until the tables exist, so `up --wait` before setup can never pass.
+- **Research:** local run: `up --wait` before setup exited 1 (`registry is unhealthy`). After setup, the full stack passed and the planner answered 200.
+
+### 234. Database health check over TCP
+- **AI suggested:** none. The tutorial's check is `pg_isready -U registry_owner -d registry` (socket).
+- **I decided:** `pg_isready -h 127.0.0.1 -U registry_owner -d registry`.
+- **Why:** on its first start the postgres image runs a temporary server with no TCP port. A socket check can report `healthy` during that phase, before `init-roles.sh` has created `registry_app`. The TCP check waits for the real server.
+- **Research:** `docker-entrypoint.sh` in `postgres:17` starts the temporary server with `listen_addresses=''` (line 297). I did not reproduce the early `healthy` locally. After `up --wait db`, the role existed.
+
+### 235. CI writes a throwaway weather `.env`
+- **AI suggested:** none. CI has no service `.env` files, and weather's `config.py` requires `OPEN_METEO_BASE_URL`.
+- **I decided:** the CI job writes `services/weather-service/.env` with the public Open-Meteo URL. It holds no secret, and the runner is discarded after the job.
+- **Why:** weather cannot start without the URL. The alternatives (a default in `config.py`, or a compose override) would move the value out of the service's own `.env`.
+- **Research:** the planner check calls the live Open-Meteo API; see 237 for the retries.
+
+### 236. CI has no teardown step
+- **AI suggested:** none. The spec asked for `docker compose down -v --remove-orphans` at the end of the stack check.
+- **I decided:** no teardown step in CI. The runner, its containers and its volume are discarded when the job ends. This removes the spec's `down -v` step.
+- **Why:** CLAUDE.md forbids `down -v`. The `agropilot-pgdata17` volume exists only on that runner, so nothing needs removing.
+- **Research:** `.github/workflows/ci.yaml` runs the image job on `ubuntu-latest`. If the job moves to a self-hosted runner on the production host, this must be revisited.
+
+### 237. Planner check: one try and up to 3 retries
+- **AI suggested:** none. The spec asked for one check expecting 200.
+- **I decided:** one try plus up to 3 retries, 10 seconds apart, each with a 20-second timeout. Only HTTP 200 passes.
+- **Why:** the planner's weather call goes to the live Open-Meteo API, which can blip. A retry tells a blip from a broken plan. A 4xx or a 5xx that stays fails the job.
+- **Research:** local run: the first attempt returned 200. With nothing listening on the port, all four attempts failed and the step exited 1.
