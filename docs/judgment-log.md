@@ -1406,3 +1406,27 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** fix all of them: explicit COPY in every Dockerfile; `--only-binary :all:` for uv, `uv sync --no-build`, `npm ci --ignore-scripts`; the app runs as a non-root user (`app` 10001 for Python, the image's `node` user for the frontend); `ci.yaml` compares against one `expected=success` variable.
 - **Why:** real hardening, and cheap. Explicit COPY puts only the files the app reads into an image. No install scripts or source builds run in the build. An unprivileged user cannot change the app; the registry still writes its SQLite file to `/tmp`, which is writable.
 - **Research:** runtime reads checked by grep: `profiles.py` reads `crop_profiles.json`, `setup_db.py` reads `migrations/`. `next-env.d.ts` is not tracked, so it is not copied. All four images rebuilt. `/health` answered 200 for registry (CI command, uid 10001), planner (uid 10001), weather (uid 10001, needs `OPEN_METEO_BASE_URL`); frontend `GET /` 200 as uid 1000. `npm run build` passed. UI tests: 1 passed, 1 flaky (first attempt timed out on `h1#today`, passed on retry).
+
+### 226. Compose keeps the two DB roles
+- **AI suggested:** the tutorial's single user `agropilot` for the database and the API.
+- **I decided:** `registry_owner` (the `POSTGRES_USER`, owns the tables, runs `setup_db.py`) and `registry_app` (the API's login). `deploy/postgres/init-roles.sh`, mounted read-only into `/docker-entrypoint-initdb.d`, creates `registry_app` with `REGISTRY_APP_PASSWORD`.
+- **Why:** least privilege from P3. `setup_db.py` grants `SELECT, INSERT, UPDATE, DELETE` to `registry_app`, so the API can read and write rows but cannot change the schema. The role must exist before setup runs, so the init script creates it. `setup_db.py` does not.
+- **Research:** `services/registry-service/setup_db.py` (`GRANT ... TO registry_app`, `ALTER DEFAULT PRIVILEGES FOR ROLE registry_owner`, no `CREATE ROLE`). The postgres image runs `/docker-entrypoint-initdb.d` only when the data directory is empty: an existing `agropilot-pgdata` volume keeps the roles it already has, so a changed init script does not run again.
+
+### 227. Compose volume named `agropilot-pgdata`
+- **AI suggested:** no name for the volume, so compose names it from the folder (`argopilot_pgdata`).
+- **I decided:** the volume is named `agropilot-pgdata` (`name:` key in `compose.yaml`).
+- **Why:** the same name as the production volume (`deploy/deploy.sh`, `README.md`) and the one `CLAUDE.md` protects. Without `name:` compose would create a different, empty volume.
+- **Research:** `deploy/deploy.sh` (`PG_VOLUME=agropilot-pgdata`), `README.md` (volume `agropilot-pgdata`).
+
+### 228. Compose reads service settings from their `.env` files
+- **AI suggested:** no `env_file:`; every value under `environment:` in `compose.yaml`, because `CLAUDE.md` forbids creating service `.env` files.
+- **I decided:** `env_file: ./services/<service>/.env` for registry, weather and planner, as in the tutorial. The `environment:` keys (`DATABASE_URL`, `DATABASE_OWNER_URL`, `REGISTRY_URL`, `WEATHER_URL`) override the file. Weather's `OPEN_METEO_BASE_URL` comes from its `.env`.
+- **Why:** each service's settings stay in its `.env`, where its `config.py` reads them, and compose only passes them on. The overrides win, so a local `.env` (for example a SQLite `DATABASE_URL`) cannot point the containers at the wrong database or service.
+- **Research:** checked with `docker compose config` on a dummy file: the `environment:` value won over the `env_file` value, and the other keys from the file were kept. Each service's `config.py` reads `.env` next to it, and real environment variables win over the file.
+
+### 229. Frontend on all interfaces, services on 127.0.0.1
+- **AI suggested:** none. The tutorial's exercise asks whether the frontend port goes on `127.0.0.1` or on all interfaces.
+- **I decided:** `ports: "3000:3000"` (all interfaces) for the frontend only. registry, weather and planner stay on `127.0.0.1`.
+- **Why:** only the frontend faces users: growers open it from a phone. The services are reached only inside the compose network, where the frontend calls them by name.
+- **Research:** `services/frontend/src/lib/http.ts` is the only code that makes outgoing requests, and it runs only on the server (`import "server-only"` in each lib file that calls a service). No client component fetches, so `REGISTRY_URL`, `WEATHER_URL` and `PLANNER_URL` can be the internal names. The frontend Dockerfile sets `HOSTNAME=0.0.0.0`, so Next.js listens on all container interfaces. Risk: the frontend has no login (no middleware or auth code in `src/`), so anyone on the same network can open port 3000 and see the plans.
