@@ -351,12 +351,12 @@ jobs:
       - name: Lint deploy/*.sh
         run: shellcheck deploy/*.sh
 
-  # Runs on EC2 only for a push to main, after every check above passed. The "production" group queues a second
-  # deploy instead of cancelling the first. The bootstrap fetches this commit and runs deploy/deploy.sh from it.
+  # Runs on EC2 only for a push to main, after every check above passed and the image job pushed the four images.
+  # The "production" group queues a second deploy instead of cancelling the first. The script is read from this commit.
   deploy:
     name: deploy (production)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, audit, ui, shellcheck]
+    needs: [test, audit, ui, shellcheck, image]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -373,7 +373,7 @@ jobs:
           PG_OWNER_PASSWORD: ${{ secrets.PG_OWNER_PASSWORD }}
           PG_APP_PASSWORD: ${{ secrets.PG_APP_PASSWORD }}
           DEPLOY_SHA: ${{ github.sha }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          REPOSITORY: ${{ github.repository }}
           AWS_S3_BUCKET: ${{ vars.AWS_S3_BUCKET }}
           AWS_REGION: ${{ vars.AWS_REGION }}
           AWS_S3_BUCKET_OWNER: ${{ vars.AWS_S3_BUCKET_OWNER }}
@@ -381,23 +381,16 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
-          # Exported into the script (not put on a command line). The first deploy also installs Docker and Node.
-          envs: PG_OWNER_PASSWORD,PG_APP_PASSWORD,DEPLOY_SHA,REPO_URL,AWS_S3_BUCKET,AWS_REGION,AWS_S3_BUCKET_OWNER
+          # Exported into the script (not put on a command line). The first deploy also installs Docker.
+          envs: PG_OWNER_PASSWORD,PG_APP_PASSWORD,DEPLOY_SHA,REPOSITORY,AWS_S3_BUCKET,AWS_REGION,AWS_S3_BUCKET_OWNER
           command_timeout: 25m
           script: |
             set -euo pipefail
-            # Bootstrap, kept small: git, then this commit into the cache clone. The script that runs is the one
-            # in this commit, so re-running an old green deploy runs that commit's script too.
-            if ! command -v git >/dev/null 2>&1; then
-              sudo apt-get update -q
-              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
-            fi
-            sudo mkdir -p /opt/agropilot
-            if [ ! -d /opt/agropilot/repo ]; then sudo git init -q --bare /opt/agropilot/repo; fi
-            sudo git --git-dir=/opt/agropilot/repo fetch -q --depth=1 "$REPO_URL" "$DEPLOY_SHA"
+            # The script is read from this commit, pinned by its sha, so re-running an old green deploy runs that
+            # commit's script. The repository is public, so no token is needed.
             script=$(mktemp)
             trap 'rm -f "$script"' EXIT
-            sudo git --git-dir=/opt/agropilot/repo show "$DEPLOY_SHA:deploy/deploy.sh" > "$script"
+            curl -fsS --proto '=https' --tlsv1.2 -o "$script" "https://raw.githubusercontent.com/$REPOSITORY/$DEPLOY_SHA/deploy/deploy.sh"
             sudo --preserve-env=PG_OWNER_PASSWORD,PG_APP_PASSWORD,AWS_S3_BUCKET,AWS_REGION,AWS_S3_BUCKET_OWNER bash "$script" "$DEPLOY_SHA"
 
   # The single required check. A skipped job counts as success for GitHub, so this job runs always() and

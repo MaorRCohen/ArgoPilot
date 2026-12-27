@@ -1478,3 +1478,27 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** one try plus up to 3 retries, 10 seconds apart, each with a 20-second timeout. Only HTTP 200 passes.
 - **Why:** the planner's weather call goes to the live Open-Meteo API, which can blip. A retry tells a blip from a broken plan. A 4xx or a 5xx that stays fails the job.
 - **Research:** local run: the first attempt returned 200. With nothing listening on the port, all four attempts failed and the step exited 1.
+
+### 238. Deploy needs the image job
+- **AI suggested:** none. The spec says `image` in the deploy job's `needs`.
+- **I decided:** `needs: [test, audit, ui, shellcheck, image]`. This reverses the note in entry 224 that deploy does not wait for the image job.
+- **Why:** the instance pulls the images that the image job pushes. If the push fails, deploy must not start and pull a tag that is not there. Both jobs run only on a push to main, so they see the same push.
+- **Research:** `.github/workflows/ci.yaml`: `image` pushes only on main, and `deploy` runs only on main. Secrets and variables are unchanged. `REPO_URL` is gone and `REPOSITORY` (the repo name, not a secret) replaces it.
+
+### 239. Stack files downloaded from the commit, not copied
+- **AI suggested:** none. The spec asks for `curl -fsS` downloads pinned to the sha.
+- **I decided:** `compose.yaml` and `deploy/postgres/init-roles.sh` come from `raw.githubusercontent.com/MaorRCohen/ArgoPilot/<sha>/...`. The deploy job downloads `deploy.sh` the same way and drops its git bootstrap. The instance keeps no code checkout.
+- **Why:** the instance needs two files for compose, not the code. Pinning to the sha means a re-run of an old deploy gets the files that match its images. The repo is public, so no token is needed.
+- **Research:** `https://raw.githubusercontent.com/MaorRCohen/ArgoPilot/main/README.md` returns 200 without a login. Docker Hub: `maorrcohen/registry-service` is public (`is_private: false`).
+
+### 240. One-time migration from the old setup, idempotent
+- **AI suggested:** none. The spec asks for a one-time migration with a check before each step.
+- **I decided:** the first deploy stops and disables the old systemd units (`agropilot-*` and `registry`). It dumps the old `agropilot-postgres` database to `backups/pre-compose-pg16-*.dump`, which is never pruned, and removes that container. The volume `agropilot-pgdata` and the old files on disk stay. Each step is skipped once it is done.
+- **Why:** the old units hold ports 8000-8002 and 3000, which compose needs, so they stop first. They stop before the dump, so the dump is the last state of the old data. Removing the container without `-v` keeps the old volume. The dump is the only copy of the old data, so the pruning that applies to the other backups must not touch it.
+- **Research:** `docker stop` and `docker rm` without `-v` keep named volumes. Open: the new database starts empty and seeded, with no restore step. Restoring the old data is a separate decision (README, "One-time move from the old setup").
+
+### 241. Compose plugin from Docker's repo, next to docker.io
+- **AI suggested:** none. The spec asks for the compose plugin from Docker's official repository.
+- **I decided:** install `docker-compose-plugin` from Docker's apt repository (key in `/etc/apt/keyrings/docker.asc`) and keep `docker.io` as the engine. The old setup installed only `docker.io`.
+- **Why:** the compose plugin must come from Docker. Replacing `docker.io` with `docker-ce` would change the engine that runs the running containers, so the engine stays as it is.
+- **Research:** Docker's apt listing for Ubuntu 24.04 (`noble`): the `docker-compose-plugin` entry has no `Depends` line, so it does not pull in a second Docker CLI. The script reads the instance's `VERSION_CODENAME`; that version was not checked on the instance.
