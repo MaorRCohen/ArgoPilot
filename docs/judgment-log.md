@@ -1406,3 +1406,99 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** fix all of them: explicit COPY in every Dockerfile; `--only-binary :all:` for uv, `uv sync --no-build`, `npm ci --ignore-scripts`; the app runs as a non-root user (`app` 10001 for Python, the image's `node` user for the frontend); `ci.yaml` compares against one `expected=success` variable.
 - **Why:** real hardening, and cheap. Explicit COPY puts only the files the app reads into an image. No install scripts or source builds run in the build. An unprivileged user cannot change the app; the registry still writes its SQLite file to `/tmp`, which is writable.
 - **Research:** runtime reads checked by grep: `profiles.py` reads `crop_profiles.json`, `setup_db.py` reads `migrations/`. `next-env.d.ts` is not tracked, so it is not copied. All four images rebuilt. `/health` answered 200 for registry (CI command, uid 10001), planner (uid 10001), weather (uid 10001, needs `OPEN_METEO_BASE_URL`); frontend `GET /` 200 as uid 1000. `npm run build` passed. UI tests: 1 passed, 1 flaky (first attempt timed out on `h1#today`, passed on retry).
+
+### 226. Compose keeps the two DB roles
+- **AI suggested:** the tutorial's single user `agropilot` for the database and the API.
+- **I decided:** `registry_owner` (the `POSTGRES_USER`, owns the tables, runs `setup_db.py`) and `registry_app` (the API's login). `deploy/postgres/init-roles.sh`, mounted read-only into `/docker-entrypoint-initdb.d`, creates `registry_app` with `REGISTRY_APP_PASSWORD`.
+- **Why:** least privilege from P3. `setup_db.py` grants `SELECT, INSERT, UPDATE, DELETE` to `registry_app`, so the API can read and write rows but cannot change the schema. The role must exist before setup runs, so the init script creates it. `setup_db.py` does not.
+- **Research:** `services/registry-service/setup_db.py` (`GRANT ... TO registry_app`, `ALTER DEFAULT PRIVILEGES FOR ROLE registry_owner`, no `CREATE ROLE`). The postgres image runs `/docker-entrypoint-initdb.d` only when the data directory is empty: an existing `agropilot-pgdata` volume keeps the roles it already has, so a changed init script does not run again.
+
+### 227. Compose volume named `agropilot-pgdata`
+- **AI suggested:** no name for the volume, so compose names it from the folder (`argopilot_pgdata`).
+- **I decided:** the volume is named `agropilot-pgdata` (`name:` key in `compose.yaml`).
+- **Why:** the same name as the production volume (`deploy/deploy.sh`, `README.md`) and the one `CLAUDE.md` protects. Without `name:` compose would create a different, empty volume.
+- **Research:** `deploy/deploy.sh` (`PG_VOLUME=agropilot-pgdata`), `README.md` (volume `agropilot-pgdata`). **Superseded by 230** (`agropilot-pgdata17`).
+
+### 228. Compose reads service settings from their `.env` files
+- **AI suggested:** no `env_file:`; every value under `environment:` in `compose.yaml`, because `CLAUDE.md` forbids creating service `.env` files.
+- **I decided:** `env_file: ./services/<service>/.env` for registry, weather and planner, as in the tutorial. The `environment:` keys (`DATABASE_URL`, `DATABASE_OWNER_URL`, `REGISTRY_URL`, `WEATHER_URL`) override the file. Weather's `OPEN_METEO_BASE_URL` comes from its `.env`.
+- **Why:** each service's settings stay in its `.env`, where its `config.py` reads them, and compose only passes them on. The overrides win, so a local `.env` (for example a SQLite `DATABASE_URL`) cannot point the containers at the wrong database or service.
+- **Research:** checked with `docker compose config` on a dummy file: the `environment:` value won over the `env_file` value, and the other keys from the file were kept. Each service's `config.py` reads `.env` next to it, and real environment variables win over the file.
+
+### 229. Frontend on all interfaces, services on 127.0.0.1
+- **AI suggested:** none. The tutorial's exercise asks whether the frontend port goes on `127.0.0.1` or on all interfaces.
+- **I decided:** `ports: "3000:3000"` (all interfaces) for the frontend only. registry, weather and planner stay on `127.0.0.1`.
+- **Why:** only the frontend faces users: growers open it from a phone. The services are reached only inside the compose network, where the frontend calls them by name.
+- **Research:** `services/frontend/src/lib/http.ts` is the only code that makes outgoing requests, and it runs only on the server (`import "server-only"` in each lib file that calls a service). No client component fetches, so `REGISTRY_URL`, `WEATHER_URL` and `PLANNER_URL` can be the internal names. The frontend Dockerfile sets `HOSTNAME=0.0.0.0`, so Next.js listens on all container interfaces. Risk: the frontend has no login (no middleware or auth code in `src/`), so anyone on the same network can open port 3000 and see the plans.
+
+### 230. Fresh PostgreSQL 17 volume
+- **AI suggested:** the same volume name as production (entry 227).
+- **I decided:** the compose volume is `agropilot-pgdata17`, a fresh PostgreSQL 17 volume. The old `agropilot-pgdata` (PostgreSQL 16) is left untouched.
+- **Why:** production moves to PostgreSQL 17 with a new volume, not an in-place upgrade. The 16 volume stays as the rollback. Entry 227's name is superseded.
+- **Research:** entry 220 (a major upgrade needs dump/restore or pg_upgrade); `deploy/deploy.sh` still uses `PG_VOLUME=agropilot-pgdata` on PostgreSQL 16, so the deploy is unchanged until the migration.
+
+### 231. IMAGE_TAG per commit
+- **AI suggested:** the tutorial's fixed `:v1` tag.
+- **I decided:** every image is `${DOCKERHUB_USER}/<service>:${IMAGE_TAG:-v1}`. CI sets `IMAGE_TAG` to the commit SHA, and on main pushes the four images under that tag. Without `IMAGE_TAG`, compose uses `v1`.
+- **Why:** each commit's images are tested and pushed under their own tag, so the stack check tests the exact images that go to Docker Hub. `v1` stays as the local default.
+- **Research:** local run: the temp `.env` had `IMAGE_TAG=verify`, and the stack ran the four images built in that run.
+
+### 232. HEALTHCHECK in every image; CI waits with `compose up --wait`
+- **AI suggested:** a bash loop that calls `/health` (the current CI job).
+- **I decided:** a HEALTHCHECK in all four Dockerfiles. CI waits with `docker compose up --wait`, so compose and CI use the same answer. The frontend checks `/favicon.ico`.
+- **Why:** the image says when it is ready, and the 30-second loop is gone. The frontend had no cheap route: both pages call the services. `/favicon.ico` is a 15 KB static file that calls no service, so no new route is needed. The Python checks use `urllib`, since the slim image has no curl.
+- **Research:** planner and weather `/health` call nothing; registry `/health` checks the farms table (503 without the schema). Local run: all services turned `healthy`.
+
+### 233. Stack check order: database, then tables, then the stack
+- **AI suggested:** none. The spec says `up --wait` for everything, then setup in the registry container.
+- **I decided:** `up --wait db`, then `docker compose run --rm registry python setup_db.py`, then `up --wait` for everything. This changes the spec's order.
+- **Why:** registry `/health` answers 503 until the tables exist, so `up --wait` before setup can never pass.
+- **Research:** local run: `up --wait` before setup exited 1 (`registry is unhealthy`). After setup, the full stack passed and the planner answered 200.
+
+### 234. Database health check over TCP
+- **AI suggested:** none. The tutorial's check is `pg_isready -U registry_owner -d registry` (socket).
+- **I decided:** `pg_isready -h 127.0.0.1 -U registry_owner -d registry`.
+- **Why:** on its first start the postgres image runs a temporary server with no TCP port. A socket check can report `healthy` during that phase, before `init-roles.sh` has created `registry_app`. The TCP check waits for the real server.
+- **Research:** `docker-entrypoint.sh` in `postgres:17` starts the temporary server with `listen_addresses=''` (line 297). I did not reproduce the early `healthy` locally. After `up --wait db`, the role existed.
+
+### 235. CI writes a throwaway weather `.env`
+- **AI suggested:** none. CI has no service `.env` files, and weather's `config.py` requires `OPEN_METEO_BASE_URL`.
+- **I decided:** the CI job writes `services/weather-service/.env` with the public Open-Meteo URL. It holds no secret, and the runner is discarded after the job.
+- **Why:** weather cannot start without the URL. The alternatives (a default in `config.py`, or a compose override) would move the value out of the service's own `.env`.
+- **Research:** the planner check calls the live Open-Meteo API; see 237 for the retries.
+
+### 236. CI has no teardown step
+- **AI suggested:** none. The spec asked for `docker compose down -v --remove-orphans` at the end of the stack check.
+- **I decided:** no teardown step in CI. The runner, its containers and its volume are discarded when the job ends. This removes the spec's `down -v` step.
+- **Why:** CLAUDE.md forbids `down -v`. The `agropilot-pgdata17` volume exists only on that runner, so nothing needs removing.
+- **Research:** `.github/workflows/ci.yaml` runs the image job on `ubuntu-latest`. If the job moves to a self-hosted runner on the production host, this must be revisited.
+
+### 237. Planner check: one try and up to 3 retries
+- **AI suggested:** none. The spec asked for one check expecting 200.
+- **I decided:** one try plus up to 3 retries, 10 seconds apart, each with a 20-second timeout. Only HTTP 200 passes.
+- **Why:** the planner's weather call goes to the live Open-Meteo API, which can blip. A retry tells a blip from a broken plan. A 4xx or a 5xx that stays fails the job.
+- **Research:** local run: the first attempt returned 200. With nothing listening on the port, all four attempts failed and the step exited 1.
+
+### 238. Deploy needs the image job
+- **AI suggested:** none. The spec says `image` in the deploy job's `needs`.
+- **I decided:** `needs: [test, audit, ui, shellcheck, image]`. This reverses the note in entry 224 that deploy does not wait for the image job.
+- **Why:** the instance pulls the images that the image job pushes. If the push fails, deploy must not start and pull a tag that is not there. Both jobs run only on a push to main, so they see the same push.
+- **Research:** `.github/workflows/ci.yaml`: `image` pushes only on main, and `deploy` runs only on main. Secrets and variables are unchanged. `REPO_URL` is gone and `REPOSITORY` (the repo name, not a secret) replaces it.
+
+### 239. Stack files downloaded from the commit, not copied
+- **AI suggested:** none. The spec asks for `curl -fsS` downloads pinned to the sha.
+- **I decided:** `compose.yaml` and `deploy/postgres/init-roles.sh` come from `raw.githubusercontent.com/MaorRCohen/ArgoPilot/<sha>/...`. The deploy job downloads `deploy.sh` the same way and drops its git bootstrap. The instance keeps no code checkout.
+- **Why:** the instance needs two files for compose, not the code. Pinning to the sha means a re-run of an old deploy gets the files that match its images. The repo is public, so no token is needed.
+- **Research:** `https://raw.githubusercontent.com/MaorRCohen/ArgoPilot/main/README.md` returns 200 without a login. Docker Hub: `maorrcohen/registry-service` is public (`is_private: false`).
+
+### 240. One-time migration from the old setup, idempotent
+- **AI suggested:** none. The spec asks for a one-time migration with a check before each step.
+- **I decided:** the first deploy stops and disables the old systemd units (`agropilot-*` and `registry`). It dumps the old `agropilot-postgres` database to `backups/pre-compose-pg16-*.dump`, which is never pruned, and removes that container. The volume `agropilot-pgdata` and the old files on disk stay. Each step is skipped once it is done.
+- **Why:** the old units hold ports 8000-8002 and 3000, which compose needs, so they stop first. They stop before the dump, so the dump is the last state of the old data. Removing the container without `-v` keeps the old volume. The dump is the only copy of the old data, so the pruning that applies to the other backups must not touch it.
+- **Research:** `docker stop` and `docker rm` without `-v` keep named volumes. Open: the new database starts empty and seeded, with no restore step. Restoring the old data is a separate decision (README, "One-time move from the old setup").
+
+### 241. Compose plugin from Docker's repo, next to docker.io
+- **AI suggested:** none. The spec asks for the compose plugin from Docker's official repository.
+- **I decided:** install `docker-compose-plugin` from Docker's apt repository (key in `/etc/apt/keyrings/docker.asc`) and keep `docker.io` as the engine. The old setup installed only `docker.io`.
+- **Why:** the compose plugin must come from Docker. Replacing `docker.io` with `docker-ce` would change the engine that runs the running containers, so the engine stays as it is.
+- **Research:** Docker's apt listing for Ubuntu 24.04 (`noble`): the `docker-compose-plugin` entry has no `Depends` line, so it does not pull in a second Docker CLI. The script reads the instance's `VERSION_CODENAME`; that version was not checked on the instance.
