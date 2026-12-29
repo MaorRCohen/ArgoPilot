@@ -1,4 +1,4 @@
-# AgroPilot - smart irrigation
+# AgroPilot - smart irrigation planning
 
 AgroPilot helps a grower manage agricultural crops with modern AI. 
 
