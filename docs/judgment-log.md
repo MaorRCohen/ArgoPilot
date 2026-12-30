@@ -1502,3 +1502,9 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** install `docker-compose-plugin` from Docker's apt repository (key in `/etc/apt/keyrings/docker.asc`) and keep `docker.io` as the engine. The old setup installed only `docker.io`.
 - **Why:** the compose plugin must come from Docker. Replacing `docker.io` with `docker-ce` would change the engine that runs the running containers, so the engine stays as it is.
 - **Research:** Docker's apt listing for Ubuntu 24.04 (`noble`): the `docker-compose-plugin` entry has no `Depends` line, so it does not pull in a second Docker CLI. The script reads the instance's `VERSION_CODENAME`; that version was not checked on the instance.
+
+### 242. MCP server generated from the FastAPI app
+- **AI suggested:** the tutorial (`tutorials/ai_mcp_servers.md`, step 1) builds the MCP server with `FastMCP.from_fastapi`, not with hand-written tools.
+- **I decided:** `services/registry-service/mcp_server.py` wraps the existing `main.app`. `from_fastapi` makes the tools, `/mcp` serves them, and the REST API is mounted at `/`. Until step 2, every endpoint is exposed as a tool (22 tools, including the delete and photo-upload endpoints).
+- **Why:** one source of truth: a new or changed endpoint reaches MCP without a second copy to keep in sync. Exposing all endpoints is temporary, until step 2.
+- **Research:** `fastmcp` 4.2.12 (`fastmcp>=4.2,<5`). Local run on port 8010: `GET /health` returned 200, and a `fastmcp` client listed 22 tools without calling any.
