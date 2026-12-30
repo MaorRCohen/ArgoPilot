@@ -145,3 +145,15 @@ def test_a_safe_tool_without_a_plot_runs_without_questions():
     farm = Farm(call("list_emitters"), DONE)
     assert farm.run("which emitters?") == []
     assert farm.ran == [("list_emitters",)]
+
+
+def test_the_grower_does_not_see_the_models_reasoning():
+    message = {"content": [{"text": "<thinking> They need\na plan. </thinking>\n\nWater 248 minutes."}]}
+    assert agent.reply_text(message) == "Water 248 minutes."
+
+
+def test_the_log_tells_a_refused_call_from_one_that_ran(capsys):
+    change = call("change_emitter", plot_id=MINE, emitter_id="dripnet-pc-2.0")
+    Farm(change, DONE, change, DONE).run("replaced", "no", "again", "yes")
+    log = capsys.readouterr().out
+    assert log.index("[refused] change_emitter") < log.index("[tool] change_emitter")

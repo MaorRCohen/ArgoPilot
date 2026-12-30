@@ -1562,3 +1562,9 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `off_farm` checks a call only when `"plot_id" in call["input"]`. Tools without a plot (`list_emitters`) pass.
 - **Why:** the tutorial's check raises `KeyError` on `list_emitters`, which has no `plot_id`, so the tool fails before it runs.
 - **Research:** the tutorial's check is at `OzVeruach26/tutorials/ai_agents_langgraph.md`, line 239. Test `test_a_safe_tool_without_a_plot_runs_without_questions`.
+
+### 252. First Bedrock run: reasoning shown to the grower, refused calls logged as runs
+- **AI suggested:** none.
+- **I decided:** two fixes, each with a test. The grower's reply drops `<thinking>...</thinking>` blocks (`reply_text`); the tool log prints `[tool]` only for a call that ran and `[refused]` for one the code did not run. The same change adds a prompt line ("Talk to the grower directly, as "you"") and labels the answer prompt `answer>`.
+- **Why:** the grower reads every reply, so the model's reasoning must not reach them. A log that says a refused change ran misleads whoever reads it about what happened.
+- **Research:** the first Bedrock run showed both problems. Tests: `test_the_grower_does_not_see_the_models_reasoning`, `test_the_log_tells_a_refused_call_from_one_that_ran`. Invalid answers ("And tomorrow?", "exut") were refused by the code, as designed (`test_no_plan_without_a_valid_soil_moisture`). 17 passed.

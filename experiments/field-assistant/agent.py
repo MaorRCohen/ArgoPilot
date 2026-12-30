@@ -2,6 +2,7 @@
 
 import asyncio
 import operator
+import re
 from typing import Annotated, TypedDict
 
 import boto3
@@ -24,6 +25,7 @@ SYSTEM_PROMPT = """You are the AgroPilot field assistant. Growers read you on a 
 - How much to water comes only from get_plan. Never estimate or change it yourself.
 - Call change_emitter only when the grower says the hardware in the field changed.
 - Find an emitter's id with list_emitters. Never guess an id.
+- Talk to the grower directly, as "you".
 - At most 5 short lines.
 
 The farm's plots:
@@ -112,8 +114,8 @@ async def build_graph(clients, converse, fetch_plots):
         results = []
         for call in tool_calls(state["messages"][-1]):
             name, args = call["name"], {k: v for k, v in call["input"].items() if k != SOIL}
-            print(f"  [tool] {name} {args}")
             soil = state.get("soil", {}).get(args.get("plot_id"))
+            ran = False
             if name not in owners:
                 output = {"error": "There is no such tool."}
             elif off_farm(state, call):
@@ -123,7 +125,9 @@ async def build_graph(clients, converse, fetch_plots):
             elif name in needs_soil and soil is None:
                 output = {"error": "The grower gave no soil moisture from 0 to 10. There is no plan without it."}
             else:
+                ran = True
                 output = await call_mcp(owners[name], name, args | ({SOIL: soil} if name in needs_soil else {}))
+            print(f"  [{'tool' if ran else 'refused'}] {name} {args}")
             results.append({"toolResult": {"toolUseId": call["toolUseId"], "content": [{"json": output}]}})
         return {"messages": [{"role": "user", "content": results}]}
 
@@ -148,6 +152,12 @@ async def build_graph(clients, converse, fetch_plots):
 
 
 # ============================ Chat ============================
+
+
+def reply_text(message):
+    """What the grower reads: Nova may put its reasoning in <thinking> tags, which is not for them."""
+    text = " ".join(block["text"] for block in message["content"] if "text" in block)
+    return re.sub(r"<thinking>.*?</thinking>", "", text, flags=re.DOTALL).strip()
 
 
 def bedrock_converse():
@@ -178,9 +188,9 @@ async def main():
             config = {"configurable": {"thread_id": str(thread)}}
             result = await graph.ainvoke({"messages": [{"role": "user", "content": [{"text": text}]}]}, config)
             while "__interrupt__" in result:  # the graph is paused, waiting for the grower
-                answer = await asyncio.to_thread(input, f"{result['__interrupt__'][0].value}\ngrower> ")
+                answer = await asyncio.to_thread(input, f"{result['__interrupt__'][0].value}\nanswer> ")
                 result = await graph.ainvoke(Command(resume=answer), config)
-            print("agent>", " ".join(b["text"] for b in result["messages"][-1]["content"] if "text" in b))
+            print("agent>", reply_text(result["messages"][-1]))
 
 
 if __name__ == "__main__":
