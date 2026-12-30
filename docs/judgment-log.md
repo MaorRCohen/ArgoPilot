@@ -1538,3 +1538,27 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** the MCP server does not check who is asking, so any client that reaches `/mcp` can call `change_emitter`. The approval sits in the caller. For Claude Code it is an `ask` rule in `.claude/settings.json`: `mcp__registry__change_emitter`, so each call waits for the user. The LangGraph agent will get its own approval node when it is built (tutorial step 2).
 - **Why:** the project has no auth (CLAUDE.md: no extras), so the server cannot tell who is asking. A check in the server would be a second rule with no way to know the caller. The rule that stops a call must sit where the call is made.
 - **Research:** the MCP tool name `mcp__registry__change_emitter` is built from the server name in `.mcp.json` (`registry`) and the tool name. Not yet tested in a live Claude Code session.
+
+### 248. Field assistant in experiments/, not services/
+- **AI suggested:** the tutorial builds the agent as a learning CLI, with no service around it.
+- **I decided:** `experiments/field-assistant/` (`agent.py`, `test_agent.py`). `build_graph(clients, converse, fetch_plots)` receives the MCP clients, the model call and the plot loader, so the tests need no AWS and no network. An API can be added later without rewriting the graph.
+- **Why:** a learning CLI does not belong with the services that run in CI and deploy. Passing the model and the clients in is what lets the 15 tests run with a scripted model and in-memory MCP servers.
+- **Research:** none. `uv run pytest -q` in the folder: 15 passed.
+
+### 249. soil_moisture is removed from the schema the model sees
+- **AI suggested:** none.
+- **I decided:** `load_tools` removes `soil_moisture` from each tool's schema, so the model never sees it. The `ask_soil` node asks the grower once per plot in a conversation (`interrupt`), and `tools` adds the number to the call. This is the rule decided in step 4a (entries 244 and 115).
+- **Why:** the model must not supply the soil moisture, because a guessed value would silently change the plan. Code between the model and the planner is the boundary.
+- **Research:** test `test_model_never_sees_soil_moisture`, and `test_soil_moisture_is_asked_once_per_plot_in_a_conversation`.
+
+### 250. SAFE is an allowlist, so an unknown new tool needs approval
+- **AI suggested:** none.
+- **I decided:** `SAFE = {"get_plan", "get_plot", "list_emitters"}`. Any other tool, including a tool added later, waits for the grower's `yes`.
+- **Why:** an allowlist fails safe: a new tool that nobody reviewed needs approval by default. A denylist would let a new tool run until someone adds it to the list.
+- **Research:** test `test_an_unknown_new_tool_needs_approval` (a tool named `delete_everything`), and `test_change_runs_only_after_yes`.
+
+### 251. The farm check looks only at calls that have a plot_id
+- **AI suggested:** the tutorial's `tools` node checks `call["input"]["plot_id"]` on every call.
+- **I decided:** `off_farm` checks a call only when `"plot_id" in call["input"]`. Tools without a plot (`list_emitters`) pass.
+- **Why:** the tutorial's check raises `KeyError` on `list_emitters`, which has no `plot_id`, so the tool fails before it runs.
+- **Research:** the tutorial's check is at `OzVeruach26/tutorials/ai_agents_langgraph.md`, line 239. Test `test_a_safe_tool_without_a_plot_runs_without_questions`.
