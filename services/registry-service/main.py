@@ -53,6 +53,7 @@ from models import (
     Plot,
     PlotArea,
     PlotCreate,
+    PlotEmitter,
     PlotPatch,
     PlotPhoto,
     Soil,
@@ -351,6 +352,12 @@ def update_plot(plot_id: str, body: PlotPatch, conn: Connection = Depends(get_db
         raise ApiError(409, "CONFLICT", PLOT_NAME_CONFLICT)
     write_plot(update_plot_fields, conn, plot_id, changes)
     return merged
+
+
+@app.put("/v1/plots/{plot_id}/emitter", response_model=Plot, operation_id="change_emitter", tags=["agent"])
+def change_emitter(plot_id: str, body: PlotEmitter, conn: Connection = Depends(get_db)) -> dict:
+    """Change the emitter installed on a plot. This changes every future plan."""
+    return update_plot(plot_id, PlotPatch(emitter_id=body.emitter_id), conn)
 
 
 @app.delete("/v1/plots/{plot_id}", status_code=204)

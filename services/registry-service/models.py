@@ -80,6 +80,10 @@ class PlotPatch(RequestModel):
     lon: float | None = Field(default=None, ge=-180, le=180)
 
 
+class PlotEmitter(RequestModel):
+    emitter_id: str
+
+
 class Crop(BaseModel):
     id: str
     name: str

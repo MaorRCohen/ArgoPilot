@@ -1526,3 +1526,15 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `mcp_server.py` combines the two lifespans with `combine_lifespans`, so the mounted app's lifespan runs too. Nothing else changes.
 - **Why:** a mounted app's lifespan never runs, so `app.state.settings`, the crop profiles and the registry and weather clients are never set. The tutorial's code gave 500 on every plan. Found by running it: `tests/test_mcp.py` (the 503 test) failed with `'State' object has no attribute 'settings'`, and passed after the fix.
 - **Research:** `fastmcp.utilities.lifespan.combine_lifespans` (fastmcp 4.2.12). The same test resets `config._settings`, because `get_settings()` caches the first load and would otherwise ignore the monkeypatched URLs.
+
+### 246. PUT /emitter for change_emitter, not a tagged PATCH or a POST action
+- **AI suggested:** three ways for the agent to change an emitter: tag the existing `PATCH /v1/plots/{plot_id}` as `agent`; add a `POST` action endpoint; or a new `PUT /v1/plots/{plot_id}/emitter`.
+- **I decided:** `PUT /v1/plots/{plot_id}/emitter` with body `{"emitter_id"}` (`PlotEmitter`), tagged `agent` with operation id `change_emitter`. It calls `update_plot` with `PlotPatch(emitter_id=...)`, so the checks are not repeated. The existing PATCH is unchanged.
+- **Why:** tagging the PATCH would give the agent every plot field (area, crop, planting date), not just the emitter. A POST action would turn a repeated call into a second change. PUT is idempotent (RFC 9110, section 9.2.2): the same call twice gives the same plot, which is what a retry needs. Tests: `test_change_emitter_twice_gives_the_same_result`, and an extra field such as `area_m2` gives 422 with nothing changed.
+- **Research:** RFC 9110, section 9.2.2 (idempotent methods: PUT, DELETE, safe methods).
+
+### 247. Approval lives in the agent, not in the MCP server
+- **AI suggested:** none.
+- **I decided:** the MCP server does not check who is asking, so any client that reaches `/mcp` can call `change_emitter`. The approval sits in the caller. For Claude Code it is an `ask` rule in `.claude/settings.json`: `mcp__registry__change_emitter`, so each call waits for the user. The LangGraph agent will get its own approval node when it is built (tutorial step 2).
+- **Why:** the project has no auth (CLAUDE.md: no extras), so the server cannot tell who is asking. A check in the server would be a second rule with no way to know the caller. The rule that stops a call must sit where the call is made.
+- **Research:** the MCP tool name `mcp__registry__change_emitter` is built from the server name in `.mcp.json` (`registry`) and the tool name. Not yet tested in a live Claude Code session.

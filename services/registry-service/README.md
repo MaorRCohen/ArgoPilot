@@ -142,6 +142,7 @@ If the table is missing, the service still starts and logs `plot_photos table mi
 | Farms | `GET, POST /v1/farms`; `GET, PATCH, DELETE /v1/farms/{farm_id}` |
 | Plots | `GET, POST /v1/plots` (filter with `GET /v1/plots?farm_id=`); `GET, PATCH, DELETE /v1/plots/{plot_id}` |
 | Plot photos | `GET, POST /v1/plots/{plot_id}/photo` (see [Plot photos](#plot-photos-s3)) |
+| Plot emitter | `PUT /v1/plots/{plot_id}/emitter` with body `{"emitter_id": "..."}`; changes only the emitter (MCP tool `change_emitter`) |
 | Crops, soils, emitters | `GET /v1/crops`, `/v1/soils`, `/v1/emitters`; `GET` each `/{id}` |
 | Health | `GET /health` |
 
