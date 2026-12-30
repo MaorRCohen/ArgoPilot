@@ -1508,3 +1508,9 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** `services/registry-service/mcp_server.py` wraps the existing `main.app`. `from_fastapi` makes the tools, `/mcp` serves them, and the REST API is mounted at `/`. Until step 2, every endpoint is exposed as a tool (22 tools, including the delete and photo-upload endpoints).
 - **Why:** one source of truth: a new or changed endpoint reaches MCP without a second copy to keep in sync. Exposing all endpoints is temporary, until step 2.
 - **Research:** `fastmcp` 4.2.12 (`fastmcp>=4.2,<5`). Local run on port 8010: `GET /health` returned 200, and a `fastmcp` client listed 22 tools without calling any.
+
+### 243. Tool allowlist by tag: new endpoints hidden by default
+- **AI suggested:** the tutorial (step 2) asks for a subset of the endpoints as MCP tools.
+- **I decided:** only routes tagged `agent` become tools (`RouteMap(tags={"agent"}, mcp_type=TOOL)`). Every other route is excluded by a catch-all `RouteMap(mcp_type=EXCLUDE)`. Two routes are tagged: `GET /v1/plots/{plot_id}` (`get_plot`) and `GET /v1/emitters` (`list_emitters`). The tool count goes from 22 to 2, both read only.
+- **Why:** an allowlist hides a new endpoint by default. A new route reaches agents only when someone adds the `agent` tag, so a delete or photo-upload endpoint cannot appear as a tool by accident. The order matters: the tag map comes first, the catch-all last.
+- **Research:** `fastmcp` 4.2.12 (`fastmcp.server.providers.openapi`: `MCPType`, `RouteMap`). Local run on port 8010: the tools are `get_plot` and `list_emitters`, `list_emitters` returned 4 emitters, and `GET /v1/farms` returned 200.
