@@ -316,3 +316,53 @@ def test_plot_response_has_iso_date_and_float_lat_lon(client):
     for field in ("lat", "lon", "area_m2", "row_spacing_m", "emitter_spacing_m"):
         assert isinstance(plot[field], (int, float)), field
     assert isinstance(plot["lat"], float) and isinstance(plot["lon"], float)
+
+
+# PUT /v1/plots/{plot_id}/emitter: the agent's change_emitter tool.
+EMITTER_PATH = f"/v1/plots/{NORTH_BLOCK_ID}/emitter"
+
+
+def test_change_emitter_changes_only_the_emitter(client):
+    before = client.get(f"/v1/plots/{NORTH_BLOCK_ID}").json()
+
+    response = client.put(EMITTER_PATH, json={"emitter_id": "dripnet-pc-2.0"})
+
+    assert response.status_code == 200
+    assert response.json() == {**before, "emitter_id": "dripnet-pc-2.0"}
+    assert client.get(f"/v1/plots/{NORTH_BLOCK_ID}").json() == response.json()
+
+
+def test_change_emitter_twice_gives_the_same_result(client):
+    first = client.put(EMITTER_PATH, json={"emitter_id": "dripnet-pc-2.0"})
+    second = client.put(EMITTER_PATH, json={"emitter_id": "dripnet-pc-2.0"})
+
+    assert second.status_code == 200
+    assert second.json() == first.json()
+
+
+def test_change_emitter_to_unknown_emitter(client, assert_problem):
+    before = client.get(f"/v1/plots/{NORTH_BLOCK_ID}").json()
+
+    assert_problem(client.put(EMITTER_PATH, json={"emitter_id": "no-such-emitter"}), 422, "VALIDATION")
+    assert client.get(f"/v1/plots/{NORTH_BLOCK_ID}").json() == before
+
+
+def test_change_emitter_of_unknown_plot(client, assert_problem):
+    response = client.put("/v1/plots/no-such-plot/emitter", json={"emitter_id": "dripnet-pc-2.0"})
+
+    assert_problem(response, 404, "NOT_FOUND")
+    # A missing route is also a 404 NOT_FOUND, with the detail "Not Found": the exact text proves the endpoint ran.
+    assert response.json()["detail"] == "Plot not found"
+
+
+def test_change_emitter_with_extra_field_changes_nothing(client, assert_problem):
+    before = client.get(f"/v1/plots/{NORTH_BLOCK_ID}").json()
+
+    response = client.put(EMITTER_PATH, json={"emitter_id": "dripnet-pc-2.0", "area_m2": 1})
+
+    assert_problem(response, 422, "VALIDATION")
+    assert client.get(f"/v1/plots/{NORTH_BLOCK_ID}").json() == before
+
+
+def test_change_emitter_with_empty_body(client, assert_problem):
+    assert_problem(client.put(EMITTER_PATH, json={}), 422, "VALIDATION")

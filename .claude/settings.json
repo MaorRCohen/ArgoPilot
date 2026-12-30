@@ -1,1 +1,1 @@
-{ "permissions": { "deny": ["Read(**/.env)"] } }
+{ "permissions": { "deny": ["Read(**/.env)"], "ask": ["mcp__registry__change_emitter"] } }

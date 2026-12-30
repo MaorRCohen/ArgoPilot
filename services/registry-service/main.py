@@ -53,6 +53,7 @@ from models import (
     Plot,
     PlotArea,
     PlotCreate,
+    PlotEmitter,
     PlotPatch,
     PlotPhoto,
     Soil,
@@ -319,8 +320,9 @@ def list_plots(
     return select_plots(conn, farm_id)
 
 
-@app.get("/v1/plots/{plot_id}", response_model=Plot)
+@app.get("/v1/plots/{plot_id}", response_model=Plot, operation_id="get_plot", tags=["agent"])
 def get_plot(plot_id: str, conn: Connection = Depends(get_db)) -> dict:
+    """One plot: its crop, area, soil and the emitter installed on it."""
     return get_plot_or_404(conn, plot_id)
 
 
@@ -350,6 +352,12 @@ def update_plot(plot_id: str, body: PlotPatch, conn: Connection = Depends(get_db
         raise ApiError(409, "CONFLICT", PLOT_NAME_CONFLICT)
     write_plot(update_plot_fields, conn, plot_id, changes)
     return merged
+
+
+@app.put("/v1/plots/{plot_id}/emitter", response_model=Plot, operation_id="change_emitter", tags=["agent"])
+def change_emitter(plot_id: str, body: PlotEmitter, conn: Connection = Depends(get_db)) -> dict:
+    """Change the emitter installed on a plot. This changes every future plan."""
+    return update_plot(plot_id, PlotPatch(emitter_id=body.emitter_id), conn)
 
 
 @app.delete("/v1/plots/{plot_id}", status_code=204)
@@ -420,8 +428,9 @@ def get_soil(soil_id: str, conn: Connection = Depends(get_db)) -> dict:
     return row
 
 
-@app.get("/v1/emitters", response_model=list[Emitter])
+@app.get("/v1/emitters", response_model=list[Emitter], operation_id="list_emitters", tags=["agent"])
 def list_emitters(conn: Connection = Depends(get_db)) -> list[dict]:
+    """The emitters a plot can have, with their flow in litres per hour."""
     return list_rows(conn, "emitters")
 
 

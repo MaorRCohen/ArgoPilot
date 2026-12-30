@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "boto3>=1.44.13",
     "fastapi~=0.115",
+    "fastmcp>=4.2,<5",
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.16.3",
     "python-multipart>=0.0.34",

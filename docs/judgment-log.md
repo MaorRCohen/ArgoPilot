@@ -1502,3 +1502,75 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** install `docker-compose-plugin` from Docker's apt repository (key in `/etc/apt/keyrings/docker.asc`) and keep `docker.io` as the engine. The old setup installed only `docker.io`.
 - **Why:** the compose plugin must come from Docker. Replacing `docker.io` with `docker-ce` would change the engine that runs the running containers, so the engine stays as it is.
 - **Research:** Docker's apt listing for Ubuntu 24.04 (`noble`): the `docker-compose-plugin` entry has no `Depends` line, so it does not pull in a second Docker CLI. The script reads the instance's `VERSION_CODENAME`; that version was not checked on the instance.
+
+### 242. MCP server generated from the FastAPI app
+- **AI suggested:** the tutorial (`tutorials/ai_mcp_servers.md`, step 1) builds the MCP server with `FastMCP.from_fastapi`, not with hand-written tools.
+- **I decided:** `services/registry-service/mcp_server.py` wraps the existing `main.app`. `from_fastapi` makes the tools, `/mcp` serves them, and the REST API is mounted at `/`. Until step 2, every endpoint is exposed as a tool (22 tools, including the delete and photo-upload endpoints).
+- **Why:** one source of truth: a new or changed endpoint reaches MCP without a second copy to keep in sync. Exposing all endpoints is temporary, until step 2.
+- **Research:** `fastmcp` 4.2.12 (`fastmcp>=4.2,<5`). Local run on port 8010: `GET /health` returned 200, and a `fastmcp` client listed 22 tools without calling any.
+
+### 243. Tool allowlist by tag: new endpoints hidden by default
+- **AI suggested:** the tutorial (step 2) asks for a subset of the endpoints as MCP tools.
+- **I decided:** only routes tagged `agent` become tools (`RouteMap(tags={"agent"}, mcp_type=TOOL)`). Every other route is excluded by a catch-all `RouteMap(mcp_type=EXCLUDE)`. Two routes are tagged: `GET /v1/plots/{plot_id}` (`get_plot`) and `GET /v1/emitters` (`list_emitters`). The tool count goes from 22 to 2, both read only.
+- **Why:** an allowlist hides a new endpoint by default. A new route reaches agents only when someone adds the `agent` tag, so a delete or photo-upload endpoint cannot appear as a tool by accident. The order matters: the tag map comes first, the catch-all last.
+- **Research:** `fastmcp` 4.2.12 (`fastmcp.server.providers.openapi`: `MCPType`, `RouteMap`). Local run on port 8010: the tools are `get_plot` and `list_emitters`, `list_emitters` returned 4 emitters, and `GET /v1/farms` returned 200.
+
+### 244. soil_moisture for agents: description plus rule
+- **AI suggested:** three options: only a description; a description plus a rule in the agent's code; automatic estimation by the model.
+- **I decided:** description plus rule. `GET /v1/plots/{plot_id}/plan` carries the description ("Ask the grower. Never guess or estimate it."). The agent's code asks the grower once per plot in a conversation and fills in the number, so the model never supplies it. The rule itself is built with the agent, not yet.
+- **Why:** a description is a request, and code is a boundary. This is consistent with entry 115 (soil_moisture is required, 0 to 10, and the grower's reading is the only source) and entry 126 (the frontend asks first, with no default).
+- **Research:** none.
+
+### 245. Lifespan fix for the mounted planner app
+- **AI suggested:** the tutorial's `mcp_server.py` mounts the planner app as-is.
+- **I decided:** `mcp_server.py` combines the two lifespans with `combine_lifespans`, so the mounted app's lifespan runs too. Nothing else changes.
+- **Why:** a mounted app's lifespan never runs, so `app.state.settings`, the crop profiles and the registry and weather clients are never set. The tutorial's code gave 500 on every plan. Found by running it: `tests/test_mcp.py` (the 503 test) failed with `'State' object has no attribute 'settings'`, and passed after the fix.
+- **Research:** `fastmcp.utilities.lifespan.combine_lifespans` (fastmcp 4.2.12). The same test resets `config._settings`, because `get_settings()` caches the first load and would otherwise ignore the monkeypatched URLs.
+
+### 246. PUT /emitter for change_emitter, not a tagged PATCH or a POST action
+- **AI suggested:** three ways for the agent to change an emitter: tag the existing `PATCH /v1/plots/{plot_id}` as `agent`; add a `POST` action endpoint; or a new `PUT /v1/plots/{plot_id}/emitter`.
+- **I decided:** `PUT /v1/plots/{plot_id}/emitter` with body `{"emitter_id"}` (`PlotEmitter`), tagged `agent` with operation id `change_emitter`. It calls `update_plot` with `PlotPatch(emitter_id=...)`, so the checks are not repeated. The existing PATCH is unchanged.
+- **Why:** tagging the PATCH would give the agent every plot field (area, crop, planting date), not just the emitter. A POST action would turn a repeated call into a second change. PUT is idempotent (RFC 9110, section 9.2.2): the same call twice gives the same plot, which is what a retry needs. Tests: `test_change_emitter_twice_gives_the_same_result`, and an extra field such as `area_m2` gives 422 with nothing changed.
+- **Research:** RFC 9110, section 9.2.2 (idempotent methods: PUT, DELETE, safe methods).
+
+### 247. Approval lives in the agent, not in the MCP server
+- **AI suggested:** none.
+- **I decided:** the MCP server does not check who is asking, so any client that reaches `/mcp` can call `change_emitter`. The approval sits in the caller. For Claude Code it is an `ask` rule in `.claude/settings.json`: `mcp__registry__change_emitter`, so each call waits for the user. The LangGraph agent will get its own approval node when it is built (tutorial step 2).
+- **Why:** the project has no auth (CLAUDE.md: no extras), so the server cannot tell who is asking. A check in the server would be a second rule with no way to know the caller. The rule that stops a call must sit where the call is made.
+- **Research:** the MCP tool name `mcp__registry__change_emitter` is built from the server name in `.mcp.json` (`registry`) and the tool name. Not yet tested in a live Claude Code session.
+
+### 248. Field assistant in experiments/, not services/
+- **AI suggested:** the tutorial builds the agent as a learning CLI, with no service around it.
+- **I decided:** `experiments/field-assistant/` (`agent.py`, `test_agent.py`). `build_graph(clients, converse, fetch_plots)` receives the MCP clients, the model call and the plot loader, so the tests need no AWS and no network. An API can be added later without rewriting the graph.
+- **Why:** a learning CLI does not belong with the services that run in CI and deploy. Passing the model and the clients in is what lets the 15 tests run with a scripted model and in-memory MCP servers.
+- **Research:** none. `uv run pytest -q` in the folder: 15 passed.
+
+### 249. soil_moisture is removed from the schema the model sees
+- **AI suggested:** none.
+- **I decided:** `load_tools` removes `soil_moisture` from each tool's schema, so the model never sees it. The `ask_soil` node asks the grower once per plot in a conversation (`interrupt`), and `tools` adds the number to the call. This is the rule decided in step 4a (entries 244 and 115).
+- **Why:** the model must not supply the soil moisture, because a guessed value would silently change the plan. Code between the model and the planner is the boundary.
+- **Research:** test `test_model_never_sees_soil_moisture`, and `test_soil_moisture_is_asked_once_per_plot_in_a_conversation`.
+
+### 250. SAFE is an allowlist, so an unknown new tool needs approval
+- **AI suggested:** none.
+- **I decided:** `SAFE = {"get_plan", "get_plot", "list_emitters"}`. Any other tool, including a tool added later, waits for the grower's `yes`.
+- **Why:** an allowlist fails safe: a new tool that nobody reviewed needs approval by default. A denylist would let a new tool run until someone adds it to the list.
+- **Research:** test `test_an_unknown_new_tool_needs_approval` (a tool named `delete_everything`), and `test_change_runs_only_after_yes`.
+
+### 251. The farm check looks only at calls that have a plot_id
+- **AI suggested:** the tutorial's `tools` node checks `call["input"]["plot_id"]` on every call.
+- **I decided:** `off_farm` checks a call only when `"plot_id" in call["input"]`. Tools without a plot (`list_emitters`) pass.
+- **Why:** the tutorial's check raises `KeyError` on `list_emitters`, which has no `plot_id`, so the tool fails before it runs.
+- **Research:** the tutorial's check is at `OzVeruach26/tutorials/ai_agents_langgraph.md`, line 239. Test `test_a_safe_tool_without_a_plot_runs_without_questions`.
+
+### 252. First Bedrock run: reasoning shown to the grower, refused calls logged as runs
+- **AI suggested:** none.
+- **I decided:** two fixes, each with a test. The grower's reply drops `<thinking>...</thinking>` blocks (`reply_text`); the tool log prints `[tool]` only for a call that ran and `[refused]` for one the code did not run. The same change adds a prompt line ("Talk to the grower directly, as "you"") and labels the answer prompt `answer>`.
+- **Why:** the grower reads every reply, so the model's reasoning must not reach them. A log that says a refused change ran misleads whoever reads it about what happened.
+- **Research:** the first Bedrock run showed both problems. Tests: `test_the_grower_does_not_see_the_models_reasoning`, `test_the_log_tells_a_refused_call_from_one_that_ran`. Invalid answers ("And tomorrow?", "exut") were refused by the code, as designed (`test_no_plan_without_a_valid_soil_moisture`). 17 passed.
+
+### 253. Docker and production keep main:app; /mcp stays local
+- **AI suggested:** the tutorial's step 1 starts the MCP server with `mcp_server:app`. It does not say which app the containers run.
+- **I decided:** the Dockerfiles of registry, planner and weather keep `uvicorn main:app`, and so does the frontend test helper. Only the local runs of the MCP servers use `mcp_server:app`.
+- **Why:** `/mcp` has no authentication (the project has no auth, CLAUDE.md), and the tutorial does not ask for it in the containers. A container that serves `/mcp` would expose every agent tool to anyone who can reach its port.
+- **Research:** `services/registry-service/Dockerfile:23`, `services/planner-service/Dockerfile:23` and `services/weather-service/Dockerfile:22` all run `CMD ["uvicorn", "main:app", ...]`. `services/frontend/tests/start-registry.sh:15` runs `main:app` too.
