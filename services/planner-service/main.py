@@ -37,13 +37,22 @@ def upstream_unavailable(exc: UpstreamError, settings: Settings) -> ApiError:
     )
 
 
-@router.get("/v1/plots/{plot_id}/plan", response_model=PlanResponse)
+@router.get("/v1/plots/{plot_id}/plan", response_model=PlanResponse, operation_id="get_plan", tags=["agent"])
 async def get_plan(
     plot_id: str,
-    soil_moisture: Annotated[int, Query(ge=0, le=10)],
+    soil_moisture: Annotated[
+        int,
+        Query(
+            ge=0,
+            le=10,
+            description="How wet the soil is now, as the grower reports it: 0 = completely dry, 10 = full. "
+            "Ask the grower. Never guess or estimate it.",
+        ),
+    ],
     state: Annotated[object, Depends(get_state)],
     days: Annotated[int, Query(ge=1, le=7)] = 7,
 ) -> PlanResponse:
+    """The irrigation plan of a plot, starting today: run_minutes and litres per day."""
     settings: Settings = state.settings
     try:
         plot = await state.registry.get_plot(plot_id)

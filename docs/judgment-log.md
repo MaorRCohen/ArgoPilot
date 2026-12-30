@@ -1514,3 +1514,15 @@ Format per entry: AI suggested / I decided / Why / Research (optional).
 - **I decided:** only routes tagged `agent` become tools (`RouteMap(tags={"agent"}, mcp_type=TOOL)`). Every other route is excluded by a catch-all `RouteMap(mcp_type=EXCLUDE)`. Two routes are tagged: `GET /v1/plots/{plot_id}` (`get_plot`) and `GET /v1/emitters` (`list_emitters`). The tool count goes from 22 to 2, both read only.
 - **Why:** an allowlist hides a new endpoint by default. A new route reaches agents only when someone adds the `agent` tag, so a delete or photo-upload endpoint cannot appear as a tool by accident. The order matters: the tag map comes first, the catch-all last.
 - **Research:** `fastmcp` 4.2.12 (`fastmcp.server.providers.openapi`: `MCPType`, `RouteMap`). Local run on port 8010: the tools are `get_plot` and `list_emitters`, `list_emitters` returned 4 emitters, and `GET /v1/farms` returned 200.
+
+### 244. soil_moisture for agents: description plus rule
+- **AI suggested:** three options: only a description; a description plus a rule in the agent's code; automatic estimation by the model.
+- **I decided:** description plus rule. `GET /v1/plots/{plot_id}/plan` carries the description ("Ask the grower. Never guess or estimate it."). The agent's code asks the grower once per plot in a conversation and fills in the number, so the model never supplies it. The rule itself is built with the agent, not yet.
+- **Why:** a description is a request, and code is a boundary. This is consistent with entry 115 (soil_moisture is required, 0 to 10, and the grower's reading is the only source) and entry 126 (the frontend asks first, with no default).
+- **Research:** none.
+
+### 245. Lifespan fix for the mounted planner app
+- **AI suggested:** the tutorial's `mcp_server.py` mounts the planner app as-is.
+- **I decided:** `mcp_server.py` combines the two lifespans with `combine_lifespans`, so the mounted app's lifespan runs too. Nothing else changes.
+- **Why:** a mounted app's lifespan never runs, so `app.state.settings`, the crop profiles and the registry and weather clients are never set. The tutorial's code gave 500 on every plan. Found by running it: `tests/test_mcp.py` (the 503 test) failed with `'State' object has no attribute 'settings'`, and passed after the fix.
+- **Research:** `fastmcp.utilities.lifespan.combine_lifespans` (fastmcp 4.2.12). The same test resets `config._settings`, because `get_settings()` caches the first load and would otherwise ignore the monkeypatched URLs.
